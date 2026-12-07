@@ -1,4 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
+import { toBase64 } from "./share";
+
+const IS_ANDROID = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+
+/** Ham bayt yanıtı: Android'in yedek iletişim yolunda sayı dizisi olarak gelebilir; her durumda ArrayBuffer'a çevrilir. */
+function asBuffer(v: unknown): ArrayBuffer {
+  if (v instanceof ArrayBuffer) return v;
+  if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) as ArrayBuffer;
+  if (Array.isArray(v)) return new Uint8Array(v as number[]).buffer;
+  throw new Error("Dosya içeriği alınamadı.");
+}
 
 export type PatientStatus = "active" | "passive";
 
@@ -259,11 +270,13 @@ export const api = {
 
   /** Danışanın gönderdiği dosyayı kaydeder; içerik ham bayt, bilgiler üst bilgi olarak gider. */
   savePatientFile: (patientId: string, sessionId: string | null, name: string, mime: string, bytes: Uint8Array) =>
-    invoke<string>("save_patient_file", bytes, {
-      headers: { "x-patient-id": patientId, "x-session-id": sessionId ?? "", "x-name": encodeURIComponent(name), "x-mime": mime },
-    }),
+    IS_ANDROID
+      ? invoke<string>("save_patient_file_b64", { patientId, sessionId, name, mime, data: toBase64(bytes) })
+      : invoke<string>("save_patient_file", bytes, {
+          headers: { "x-patient-id": patientId, "x-session-id": sessionId ?? "", "x-name": encodeURIComponent(name), "x-mime": mime },
+        }),
   listPatientFiles: (patientId: string) => invoke<PatientFileMeta[]>("list_patient_files", { patientId }),
-  getPatientFile: (id: string) => invoke<ArrayBuffer>("get_patient_file", { id }),
+  getPatientFile: (id: string) => invoke<unknown>("get_patient_file", { id }).then(asBuffer),
   exportPatientFile: (id: string, dest: string) => invoke<void>("export_patient_file", { id, dest }),
   deletePatientFile: (id: string) => invoke<void>("delete_patient_file", { id }),
 
@@ -295,18 +308,28 @@ export const api = {
     input: { title: string; name: string; category: "image" | "document"; description?: string; patient_id?: string },
     bytes: Uint8Array,
   ) =>
-    invoke<string>("add_material_file", bytes, {
-      headers: {
-        "x-title": encodeURIComponent(input.title),
-        "x-name": encodeURIComponent(input.name),
-        "x-category": input.category,
-        "x-description": encodeURIComponent(input.description ?? ""),
-        "x-patient-id": input.patient_id ?? "",
-      },
-    }),
+    // Android'de ham bayt gövdesi iletilemez; orada içerik base64 metni olarak gider.
+    IS_ANDROID
+      ? invoke<string>("add_material_file_b64", {
+          title: input.title,
+          name: input.name,
+          category: input.category,
+          description: input.description ?? null,
+          patientId: input.patient_id ?? null,
+          data: toBase64(bytes),
+        })
+      : invoke<string>("add_material_file", bytes, {
+          headers: {
+            "x-title": encodeURIComponent(input.title),
+            "x-name": encodeURIComponent(input.name),
+            "x-category": input.category,
+            "x-description": encodeURIComponent(input.description ?? ""),
+            "x-patient-id": input.patient_id ?? "",
+          },
+        }),
   deleteMaterial: (id: string) => invoke<void>("delete_material", { id }),
   /** Kütüphanedeki materyal dosyasının ham içeriği. */
-  readMaterial: (id: string) => invoke<ArrayBuffer>("read_material", { id }),
+  readMaterial: (id: string) => invoke<unknown>("read_material", { id }).then(asBuffer),
   openMaterial: (id: string) => invoke<void>("open_material", { id }),
 
   listTests: () => invoke<Test[]>("list_tests"),

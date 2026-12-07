@@ -123,6 +123,8 @@ pub fn run() {
             commands::delete_session,
             commands::create_material,
             commands::add_material_file,
+            commands::add_material_file_b64,
+            commands::save_patient_file_b64,
             commands::delete_material,
             commands::read_material,
             commands::open_material,

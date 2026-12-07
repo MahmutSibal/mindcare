@@ -462,8 +462,27 @@ pub fn save_patient_file(state: State<AppState>, request: tauri::ipc::Request<'_
     let session_id = header("x-session-id").filter(|s| !s.is_empty());
     let name = sanitize_file_name(&percent_decode(&header("x-name").unwrap_or_default()));
     let mime = header("x-mime").unwrap_or_default().to_ascii_lowercase();
-    validate_patient_file(&mime, bytes)?;
-    with_conn(&state, |c| {
+    store_patient_file(&state, &patient_id, session_id, &name, &mime, bytes)
+}
+
+/// Android'de ham bayt gövdesi çalışmaz; orada içerik base64 metni olarak gelir.
+#[tauri::command]
+pub fn save_patient_file_b64(
+    state: State<AppState>, patient_id: String, session_id: Option<String>, name: String, mime: String, data: String,
+) -> AppResult<String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| AppError::Invalid("Dosya içeriği alınamadı.".into()))?;
+    let session_id = session_id.filter(|s| !s.is_empty());
+    store_patient_file(&state, &patient_id, session_id, &sanitize_file_name(&name), &mime.to_ascii_lowercase(), &bytes)
+}
+
+fn store_patient_file(
+    state: &State<AppState>, patient_id: &str, session_id: Option<String>, name: &str, mime: &str, bytes: &[u8],
+) -> AppResult<String> {
+    validate_patient_file(mime, bytes)?;
+    with_conn(state, |c| {
         let id = new_id();
         c.execute(
             "INSERT INTO patient_files (id, patient_id, session_id, name, mime, size, data)
@@ -1174,22 +1193,49 @@ pub fn add_material_file(state: State<AppState>, request: tauri::ipc::Request<'_
         tauri::ipc::InvokeBody::Raw(b) => b.as_slice(),
         _ => return Err(AppError::Invalid("Dosya içeriği alınamadı.".into())),
     };
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(percent_decode);
+    store_material_file(
+        &state,
+        &header("x-title").unwrap_or_default(),
+        &header("x-name").unwrap_or_default(),
+        &header("x-category").unwrap_or_default(),
+        header("x-description"),
+        header("x-patient-id"),
+        bytes,
+    )
+}
+
+/// Android'de ham bayt gövdesi (özel protokol) çalışmaz; orada içerik base64 metni olarak gelir.
+#[tauri::command]
+pub fn add_material_file_b64(
+    state: State<AppState>, title: String, name: String, category: String, description: Option<String>,
+    patient_id: Option<String>, data: String,
+) -> AppResult<String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| AppError::Invalid("Dosya içeriği alınamadı.".into()))?;
+    store_material_file(&state, &title, &name, &category, description, patient_id, &bytes)
+}
+
+fn store_material_file(
+    state: &State<AppState>, title: &str, name: &str, category: &str, description: Option<String>,
+    patient_id: Option<String>, bytes: &[u8],
+) -> AppResult<String> {
     if bytes.is_empty() {
         return Err(AppError::Invalid("Dosya boş.".into()));
     }
     if bytes.len() as u64 > MAX_MATERIAL_DB_BYTES {
         return Err(AppError::Invalid("Dosya 25 MB'tan büyük. Büyük dosyaları ekran paylaşımıyla gösterin.".into()));
     }
-    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(percent_decode);
-    let title = non_empty(&header("x-title").unwrap_or_default(), "Başlık")?;
-    let name = sanitize_file_name(&header("x-name").unwrap_or_default());
-    let category = header("x-category").unwrap_or_default();
-    if !matches!(category.as_str(), "image" | "document") {
+    let title = non_empty(title, "Başlık")?;
+    let name = sanitize_file_name(name);
+    if !matches!(category, "image" | "document") {
         return Err(AppError::Invalid("Yalnızca görsel ve belge eklenebilir.".into()));
     }
-    let description = header("x-description").filter(|s| !s.trim().is_empty());
-    let patient_id = header("x-patient-id").filter(|s| !s.trim().is_empty());
-    with_conn(&state, |c| {
+    let description = description.filter(|s| !s.trim().is_empty());
+    let patient_id = patient_id.filter(|s| !s.trim().is_empty());
+    with_conn(state, |c| {
         let id = new_id();
         c.execute(
             "INSERT INTO materials (id, title, category, file_path, description, patient_id, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

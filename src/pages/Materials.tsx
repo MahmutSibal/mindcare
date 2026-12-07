@@ -7,6 +7,7 @@ import { takeNewItemOwner } from "../lib/scope";
 import { fmtDate } from "../lib/format";
 import { notifyDataChanged, useDataVersion } from "../lib/session";
 import PageHeader from "../components/PageHeader";
+import MaterialViewer, { canPreview } from "../components/MaterialViewer";
 import { CATEGORY_LABEL, CategoryIcon } from "../components/category";
 import { Button, Empty, Field, inputCls, Modal } from "../components/ui";
 
@@ -29,6 +30,9 @@ export default function Materials() {
   const nameOf = (id: string) => patients.find((p) => p.id === id)?.full_name ?? "Danışan";
   const [draft, setDraft] = useState<{ title: string; category: MaterialCategory; file_path: string; description: string; patient_id: string; bytes?: Uint8Array } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [viewing, setViewing] = useState<Material | null>(null);
+  /** Başka cihazdan gelen kayıtlarda yol o cihazın yoludur; yalnızca dosya adı gösterilir. */
+  const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<"file" | "quote" | "link">("file");
 
@@ -108,10 +112,19 @@ export default function Materials() {
 
   const openFile = async (m: Material) => {
     setError(null);
+    // Görsel ve PDF uygulamanın içinde gösterilir (içerik veritabanında; telefonda da çalışır).
+    if (canPreview(m)) {
+      setViewing(m);
+      return;
+    }
     try {
       await api.openMaterial(m.id);
     } catch {
-      setError(`Dosya açılamadı: ${m.file_path}`);
+      setError(
+        isAndroid
+          ? `“${baseName(m.file_path)}” bu telefonda uygulama içinde gösterilemiyor. Görüşmede danışana “Göster” ile gönderebilirsiniz.`
+          : `Dosya açılamadı: ${baseName(m.file_path)}`,
+      );
     }
   };
 
@@ -166,9 +179,10 @@ export default function Materials() {
                 </div>
               </div>
               {m.description && <p className="mt-3 line-clamp-2 text-sm text-muted">{m.description}</p>}
-              {m.file_path && <p className="mt-2 truncate text-xs text-faint" title={m.file_path}>{m.file_path}</p>}
+              {m.file_path && !isWebLink(m.file_path) && <p className="mt-2 truncate text-xs text-faint" title={m.file_path}>{baseName(m.file_path)}</p>}
+              {m.file_path && isWebLink(m.file_path) && <p className="mt-2 truncate text-xs text-faint" title={m.file_path}>{m.file_path}</p>}
               <div className="mt-3 flex justify-end gap-1">
-                {m.file_path && !isWebLink(m.file_path) && (
+                {m.file_path && !isWebLink(m.file_path) && m.available && (
                   <Button variant="ghost" className="px-2 py-1.5 text-xs" onClick={() => openFile(m)}><ExternalLink size={14} /> Aç</Button>
                 )}
                 <Button variant="ghost" className="px-2 py-1.5 text-xs hover:text-danger" onClick={async () => { await api.deleteMaterial(m.id); notifyDataChanged(); }}>
@@ -180,6 +194,7 @@ export default function Materials() {
         </div>
       )}
 
+      {viewing && <MaterialViewer material={viewing} onClose={() => setViewing(null)} />}
       {draft && (
         <Modal title={mode === "link" ? "Bağlantı Ekle" : mode === "quote" ? "Alıntı Yaz" : "Materyal Ekle"} onClose={() => setDraft(null)}>
           <form onSubmit={save} className="space-y-4">
