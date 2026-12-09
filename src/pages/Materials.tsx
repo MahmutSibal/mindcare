@@ -58,6 +58,10 @@ export default function Materials() {
       return;
     }
     const bytes = new Uint8Array(await f.arrayBuffer());
+    if (bytes.length === 0) {
+      setError("Dosya boş okundu (0 bayt). Dosya Drive gibi bir bulutta “çevrimdışı” ise önce telefona indirin, sonra yeniden seçin.");
+      return;
+    }
     setMode("file");
     setDraft({
       title: f.name.replace(/\.[^.]+$/, ""),

@@ -1,7 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
-import { toBase64 } from "./share";
+import { fromBase64, toBase64 } from "./share";
 
 const IS_ANDROID = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+
+/** Android: dosya, 1 MB'lık base64 parçalarıyla okunur (büyük ham bayt yanıtı orada boş gelebiliyor). */
+async function readChunked(cmd: "read_material_chunk" | "get_patient_file_chunk", id: string): Promise<ArrayBuffer> {
+  const SIZE = 1024 * 1024;
+  let cur = await invoke<{ total: number; data: string }>(cmd, { id, offset: 0, length: SIZE });
+  const total = cur.total;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (;;) {
+    const bytes = fromBase64(cur.data);
+    if (bytes.length === 0) break;
+    out.set(bytes.subarray(0, Math.min(bytes.length, total - off)), off);
+    off += bytes.length;
+    if (off >= total) break;
+    cur = await invoke<{ total: number; data: string }>(cmd, { id, offset: off, length: SIZE });
+  }
+  if (off < total) throw new Error(`Dosya eksik okundu (${off} / ${total} bayt). Eşitlemeyi yeniden deneyin.`);
+  return out.buffer;
+}
 
 /** Ham bayt yanıtı: Android'in yedek iletişim yolunda sayı dizisi olarak gelebilir; her durumda ArrayBuffer'a çevrilir. */
 function asBuffer(v: unknown): ArrayBuffer {
@@ -276,7 +295,7 @@ export const api = {
           headers: { "x-patient-id": patientId, "x-session-id": sessionId ?? "", "x-name": encodeURIComponent(name), "x-mime": mime },
         }),
   listPatientFiles: (patientId: string) => invoke<PatientFileMeta[]>("list_patient_files", { patientId }),
-  getPatientFile: (id: string) => invoke<unknown>("get_patient_file", { id }).then(asBuffer),
+  getPatientFile: (id: string) => (IS_ANDROID ? readChunked("get_patient_file_chunk", id) : invoke<unknown>("get_patient_file", { id }).then(asBuffer)),
   exportPatientFile: (id: string, dest: string) => invoke<void>("export_patient_file", { id, dest }),
   deletePatientFile: (id: string) => invoke<void>("delete_patient_file", { id }),
 
@@ -329,7 +348,7 @@ export const api = {
         }),
   deleteMaterial: (id: string) => invoke<void>("delete_material", { id }),
   /** Kütüphanedeki materyal dosyasının ham içeriği. */
-  readMaterial: (id: string) => invoke<unknown>("read_material", { id }).then(asBuffer),
+  readMaterial: (id: string) => (IS_ANDROID ? readChunked("read_material_chunk", id) : invoke<unknown>("read_material", { id }).then(asBuffer)),
   openMaterial: (id: string) => invoke<void>("open_material", { id }),
 
   listTests: () => invoke<Test[]>("list_tests"),

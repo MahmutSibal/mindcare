@@ -124,6 +124,8 @@ pub fn run() {
             commands::create_material,
             commands::add_material_file,
             commands::add_material_file_b64,
+            commands::read_material_chunk,
+            commands::get_patient_file_chunk,
             commands::save_patient_file_b64,
             commands::delete_material,
             commands::read_material,

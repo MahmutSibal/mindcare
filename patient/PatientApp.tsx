@@ -505,7 +505,7 @@ export default function PatientApp() {
               <Pencil size={14} /> {t("Çizime dön")}
             </button>
           )}
-          {material.current && (
+          {material.current && !(board.session?.pdf && material.current.kind === "document") && (
             <MaterialView item={material.current} onClose={material.clear} control={material.control} onMediaState={reportMedia} />
           )}
           {homework.length > 0 && !homeworkOpen && (

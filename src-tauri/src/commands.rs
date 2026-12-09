@@ -1165,12 +1165,13 @@ pub(crate) fn embeddable_file(category: &str, path: &str) -> Option<Vec<u8>> {
     if !meta.is_file() || meta.len() > MAX_MATERIAL_DB_BYTES {
         return None;
     }
-    std::fs::read(p).ok()
+    // 0 bayt (bulutta çevrimdışı/boş dosya) veritabanına yazılmaz: gerçek içerik sonradan yoldan okunabilsin.
+    std::fs::read(p).ok().filter(|b| !b.is_empty())
 }
 
 /// Dosya yolu olan eski materyallerin içeriğini (görsel/belge) bir kez veritabanına alır; eşitlemeye girsin diye.
 pub(crate) fn backfill_material_data(c: &Connection) {
-    let rows: Vec<(String, String, String)> = match c.prepare("SELECT id, category, file_path FROM materials WHERE data IS NULL") {
+    let rows: Vec<(String, String, String)> = match c.prepare("SELECT id, category, file_path FROM materials WHERE data IS NULL OR length(data) = 0") {
         Ok(mut st) => st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map(|it| it.filter_map(Result::ok).collect())
@@ -1257,6 +1258,13 @@ pub fn create_material(state: State<AppState>, input: MaterialInput) -> AppResul
     } else {
         non_empty(&input.file_path, "Dosya")?
     };
+    if matches!(input.category.as_str(), "image" | "document")
+        && std::fs::metadata(&path).map(|m| m.is_file() && m.len() == 0).unwrap_or(false)
+    {
+        return Err(AppError::Invalid(
+            "Seçilen dosya boş görünüyor (0 bayt). Dosya bulutta “yalnızca çevrimiçi” ise önce bilgisayara indirin, sonra ekleyin.".into(),
+        ));
+    }
     // Görsel ve belgeler (en çok 25 MB) veritabanına da alınır: eşitlenir, dosya sonradan taşınsa da kaybolmaz.
     let data = embeddable_file(&input.category, &path);
     with_conn(&state, |c| {
@@ -1280,18 +1288,87 @@ pub fn read_material(state: State<AppState>, id: String) -> AppResult<tauri::ipc
             .optional()?
             .ok_or_else(|| AppError::Invalid("Materyal bulunamadı.".into()))
     })?;
-    if let Some(d) = data {
+    if let Some(d) = data.filter(|d| !d.is_empty()) {
         return Ok(tauri::ipc::Response::new(d));
     }
     if path.is_empty() {
         return Err(AppError::Invalid("Bu materyalin dosyası yok.".into()));
     }
-    let meta = std::fs::metadata(&path)
-        .map_err(|_| AppError::Invalid("Materyal dosyası bulunamadı. Taşınmış veya silinmiş olabilir.".into()))?;
+    let meta = std::fs::metadata(&path).map_err(|_| {
+        AppError::Invalid("Materyalin içeriği bu cihazda yok ve dosyası bulunamadı. Materyali silip dosyayı yeniden ekleyin.".into())
+    })?;
     if meta.len() > MAX_MATERIAL_BYTES {
         return Err(AppError::Invalid("Materyal dosyası 1 GB'tan büyük.".into()));
     }
-    Ok(tauri::ipc::Response::new(std::fs::read(&path)?))
+    let bytes = std::fs::read(&path)?;
+    if bytes.is_empty() {
+        return Err(AppError::Invalid(
+            "Dosya boş (0 bayt). Orijinal dosya bozuk ya da bulutta çevrimdışı olabilir; dosyayı bilgisayara indirip yeniden ekleyin.".into(),
+        ));
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Android'de büyük ham bayt yanıtları güvenilir iletilemiyor (içerik boş gelebiliyor); bu yüzden dosyalar
+/// en çok 1-2 MB'lık base64 parçalarıyla okunur. `substr` bayt tabanlıdır, tüm içeriği belleğe almadan keser.
+pub(crate) const MATERIAL_CHUNK_SQL: &str = "SELECT file_path, length(data), substr(data, ?2, ?3) FROM materials WHERE id = ?1";
+const PATIENT_FILE_CHUNK_SQL: &str = "SELECT '', length(data), substr(data, ?2, ?3) FROM patient_files WHERE id = ?1";
+const MAX_CHUNK_READ: i64 = 2 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub struct FileChunk {
+    /// Dosyanın toplam boyutu (bayt).
+    total: i64,
+    /// Bu parça (base64).
+    data: String,
+}
+
+fn read_chunk(state: &State<AppState>, sql: &str, id: &str, offset: i64, length: i64) -> AppResult<FileChunk> {
+    use base64::Engine as _;
+    use std::io::{Read, Seek, SeekFrom};
+    let offset = offset.max(0);
+    let length = length.clamp(1, MAX_CHUNK_READ);
+    let (path, total, part): (String, Option<i64>, Option<Vec<u8>>) = with_conn(state, |c| {
+        c.query_row(sql, params![id, offset + 1, length], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?
+            .ok_or_else(|| AppError::Invalid("Dosya bulunamadı.".into()))
+    })?;
+    let enc = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    if let (Some(total), Some(part)) = (total, part.as_ref())
+        && total > 0
+    {
+        return Ok(FileChunk { total, data: enc(part) });
+    }
+    // Kayıtlı içerik yok (ya da boş): yolu olan eski materyaller dosyadan okunur.
+    if path.is_empty() {
+        return Err(AppError::Invalid("Bu dosyanın içeriği yok.".into()));
+    }
+    let mut f = std::fs::File::open(&path).map_err(|_| {
+        AppError::Invalid("Dosyanın içeriği bu cihazda yok ve dosyası bulunamadı. Materyali silip dosyayı yeniden ekleyin.".into())
+    })?;
+    let total = f.metadata()?.len() as i64;
+    if total == 0 {
+        return Err(AppError::Invalid(
+            "Dosya boş (0 bayt). Orijinal dosya bozuk ya da bulutta çevrimdışı olabilir; dosyayı indirip yeniden ekleyin.".into(),
+        ));
+    }
+    if total as u64 > MAX_MATERIAL_BYTES {
+        return Err(AppError::Invalid("Materyal dosyası 1 GB'tan büyük.".into()));
+    }
+    f.seek(SeekFrom::Start(offset as u64))?;
+    let mut buf = vec![0u8; length.min((total - offset).max(0)) as usize];
+    f.read_exact(&mut buf)?;
+    Ok(FileChunk { total, data: enc(&buf) })
+}
+
+#[tauri::command]
+pub fn read_material_chunk(state: State<AppState>, id: String, offset: i64, length: i64) -> AppResult<FileChunk> {
+    read_chunk(&state, MATERIAL_CHUNK_SQL, &id, offset, length)
+}
+
+#[tauri::command]
+pub fn get_patient_file_chunk(state: State<AppState>, id: String, offset: i64, length: i64) -> AppResult<FileChunk> {
+    read_chunk(&state, PATIENT_FILE_CHUNK_SQL, &id, offset, length)
 }
 
 /// Materyal dosyasını sistemin varsayılan uygulamasıyla açar. Yol arayüzden alınmaz.
@@ -1847,5 +1924,24 @@ mod tests {
         assert!(!valid_png_base64("iVBORw0KGgo<script>"), "base64 dışı karakter");
         assert!(!valid_png_base64("iVBOR"), "çok kısa");
         assert!(!valid_png_base64(&format!("iVBOR{}", "A".repeat(8_000_000))), "çok büyük");
+    }
+
+    #[test]
+    fn empty_or_video_files_are_never_embedded_in_the_database() {
+        use crate::commands::embeddable_file;
+        let dir = std::env::temp_dir().join(format!("mavi-ruh-embed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("belge.pdf");
+        let empty = dir.join("bos.pdf");
+        std::fs::write(&ok, b"%PDF-1.4 deneme").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+        // Gerçek içerik gömülür.
+        assert_eq!(embeddable_file("document", ok.to_str().unwrap()).as_deref(), Some(&b"%PDF-1.4 deneme"[..]));
+        // 0 bayt gömülmez (yoksa görüntüleyici "dosya boş" der ve gerçek dosya hiç okunmaz).
+        assert!(embeddable_file("document", empty.to_str().unwrap()).is_none());
+        // Video ve olmayan dosya gömülmez.
+        assert!(embeddable_file("video", ok.to_str().unwrap()).is_none());
+        assert!(embeddable_file("document", dir.join("yok.pdf").to_str().unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

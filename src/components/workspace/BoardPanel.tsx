@@ -72,6 +72,14 @@ export function BoardPanel({ boardApi, patient, sessionId, remote, backdropUrl, 
   const [savedRev, setSavedRev] = useState<number | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
+  // Sayfa çubuğu sürüklenirken danışana her ara sayfa gönderilmesin; bırakınca seçilen sayfa uygulanır.
+  const [dragPage, setDragPage] = useState<number | null>(null);
+  const commitPage = () => {
+    if (dragPage !== null) {
+      if (dragPage !== session.pdf?.page) onPdfPage?.(dragPage);
+      setDragPage(null);
+    }
+  };
   const empty = boardApi.board.elements.length === 0;
   const dirty = !empty && savedRev !== boardApi.rev;
 
@@ -129,7 +137,22 @@ export function BoardPanel({ boardApi, patient, sessionId, remote, backdropUrl, 
             >
               <ChevronLeft size={18} />
             </button>
-            <span className="min-w-[4.5rem] text-center text-sm tabular-nums">{session.pdf.page} / {session.pdf.total}</span>
+            {session.pdf.total > 2 && (
+              <input
+                type="range"
+                min={1}
+                max={session.pdf.total}
+                step={1}
+                value={dragPage ?? session.pdf.page}
+                onChange={(e) => setDragPage(Number(e.target.value))}
+                onPointerUp={commitPage}
+                onKeyUp={commitPage}
+                onBlur={commitPage}
+                aria-label="Sayfa"
+                className="h-2 w-24 cursor-pointer accent-[var(--color-accent)] sm:w-40"
+              />
+            )}
+            <span className="min-w-[4.5rem] text-center text-sm tabular-nums">{dragPage ?? session.pdf.page} / {session.pdf.total}</span>
             <button
               onClick={() => onPdfPage(session.pdf!.page + 1)}
               disabled={session.pdf.page >= session.pdf.total}

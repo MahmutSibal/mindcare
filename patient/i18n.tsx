@@ -76,6 +76,12 @@ const EN: Record<string, string> = {
   "Kamera ve mikrofonu aç": "Turn on camera and microphone",
   "Kamera": "Camera",
   "Sesi aç": "Turn sound on",
+  "Önceki sayfa": "Previous page",
+  "Sonraki sayfa": "Next page",
+  "Sayfa hazırlanıyor…": "Preparing page…",
+  "Dosya boş (0 bayt). Orijinal dosya bozuk ya da bulutta çevrimdışı olabilir; dosyayı cihaza indirip yeniden ekleyin.": "The file is empty (0 bytes). The original may be damaged or offline in the cloud; download it to the device and add it again.",
+  "Bu PDF şifreli olduğu için gösterilemiyor.": "This PDF is password-protected and cannot be shown.",
+  "PDF dosyası bozuk görünüyor.": "The PDF file looks damaged.",
   "Karşılama videosu": "Welcome video",
   "Kamerayı çevir": "Flip camera",
   "Görüşmenin görüntülü ve sesli olarak çevrim içi yapılmasını, görüşme sırasında terapistimin gönderdiği test ve ödevlere verdiğim yanıtların terapistime iletilmesini kabul ediyorum. Görüşme, ben ayrıca izin vermedikçe kaydedilmez. Görüşme süresince yalnız ve rahat konuşabileceğim bir yerde olacağım.":

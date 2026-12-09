@@ -721,6 +721,44 @@ mod tests {
     }
 
     #[test]
+    fn material_chunks_reassemble_to_the_exact_file() {
+        let p = tmp("chunk.db");
+        let mut c = open_encrypted(&p, &key('h')).unwrap();
+        migrate(&mut c).unwrap();
+        // 0..255 tekrarlı 10 000 bayt: parça sınırlarının ve bayt tabanlı kesmenin doğruluğu görülür.
+        let blob: Vec<u8> = (0..=255u8).cycle().take(10_000).collect();
+        c.execute(
+            "INSERT INTO materials (id, title, category, file_path, data) VALUES ('m', 'T', 'document', 'a.pdf', ?1)",
+            [&blob],
+        )
+        .unwrap();
+        let sql = crate::commands::MATERIAL_CHUNK_SQL;
+        let mut got: Vec<u8> = Vec::new();
+        let mut offset = 0i64;
+        loop {
+            let (total, part): (i64, Vec<u8>) = c
+                .query_row(sql, rusqlite::params!["m", offset + 1, 4096i64], |r| Ok((r.get(1)?, r.get(2)?)))
+                .unwrap();
+            assert_eq!(total, 10_000);
+            if part.is_empty() {
+                break;
+            }
+            got.extend_from_slice(&part);
+            offset += part.len() as i64;
+            if offset >= total {
+                break;
+            }
+        }
+        assert_eq!(got, blob, "parçalar birleşince dosyanın aynısı çıkmalı");
+        // Sınırın ötesi boş döner; içerik olmayan kayıtta toplam boş (yola düşülür).
+        let (t, past): (i64, Vec<u8>) = c.query_row(sql, rusqlite::params!["m", 20_001i64, 100i64], |r| Ok((r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!((t, past.len()), (10_000, 0));
+        c.execute("INSERT INTO materials (id, title, category, file_path) VALUES ('v', 'V', 'video', 'x.mp4')", []).unwrap();
+        let none: Option<i64> = c.query_row(sql, rusqlite::params!["v", 1i64, 10i64], |r| r.get(1)).unwrap();
+        assert!(none.is_none());
+    }
+
+    #[test]
     fn foreign_keys_cascade() {
         let p = tmp("fk.db");
         let mut c = open_encrypted(&p, &key('e')).unwrap();

@@ -7,6 +7,7 @@ import { t } from "./i18n";
 import type { ChannelMessage, MediaState } from "../src/lib/rtc";
 import { fmtBytes, fromBase64, httpsUrl, isPdf, isSafeImage, MAX_FILE_SHARE_BYTES, parseYouTube } from "../src/lib/share";
 import { Button } from "../src/components/ui";
+import PdfPages from "../src/components/PdfPages";
 import { saveFile } from "./saveFile";
 
 type Show = Extract<ChannelMessage, { type: "material_show" }>;
@@ -262,6 +263,21 @@ function YouTubeEmbed({ id, title, videoId, start, closeBtn, control, onMediaSta
   );
 }
 
+function PdfOverlay({ url, title, closeBtn }: { url: string; title: string; closeBtn: React.ReactNode }) {
+  const load = useCallback(async () => new Uint8Array(await (await fetch(url)).arrayBuffer()), [url]);
+  return (
+    <div className="absolute inset-0 z-20 flex flex-col bg-black/95">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-2">
+        <span className="flex-1 truncate text-sm text-white">{title}</span>
+        {closeBtn}
+      </div>
+      <div className="min-h-0 flex-1 px-2 pb-3">
+        <PdfPages load={load} t={t} dark />
+      </div>
+    </div>
+  );
+}
+
 export default function MaterialView({ item, onClose, control, onMediaState }: {
   item: IncomingMaterial;
   onClose: () => void;
@@ -328,9 +344,6 @@ export default function MaterialView({ item, onClose, control, onMediaState }: {
       <div className="absolute inset-0 z-20 flex flex-col bg-black/95">
         <div className="flex items-center gap-2 px-3 py-2">
           <span className="flex-1 truncate text-sm text-white">{item.title}</span>
-          <button onClick={() => void save()} className="rounded-md p-1.5 text-muted hover:bg-card hover:text-ink" aria-label={t("İndir")}>
-            <Download size={18} />
-          </button>
           {closeBtn}
         </div>
         <img src={item.url} alt={item.title} className="min-h-0 flex-1 object-contain" />
@@ -351,7 +364,12 @@ export default function MaterialView({ item, onClose, control, onMediaState }: {
     );
   }
 
-  // Belge: yalnızca PDF tarayıcıda açılır; diğer türler (çalıştırılabilir içerik olabilir) yalnızca indirilir.
+  // PDF: doğrudan, sayfa sayfa gösterilir (indirme yok). Terapist ortak çizim açtıysa görüntüyü o gösterir.
+  if (item.kind === "document" && item.url && isPdf(item.mime)) {
+    return <PdfOverlay url={item.url} title={item.title} closeBtn={closeBtn} />;
+  }
+
+  // Diğer belge türleri (çalıştırılabilir içerik olabilir) tarayıcıda gösterilemez; yalnızca indirilebilir.
   return (
     <div className="absolute inset-x-3 top-16 z-20 rounded-2xl border border-line bg-panel/95 p-4 shadow-2xl backdrop-blur sm:inset-x-auto sm:right-4 sm:w-[380px]">
       <div className="mb-3 flex items-center gap-2">
