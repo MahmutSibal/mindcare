@@ -1398,10 +1398,111 @@ pub fn open_material(app: tauri::AppHandle, state: State<AppState>, id: String) 
 
 #[tauri::command]
 pub fn delete_material(state: State<AppState>, id: String) -> AppResult<()> {
-    with_conn(&state, |c| {
-        c.execute("DELETE FROM materials WHERE id = ?1", [id])?;
+    let dir = video_dir(&state).ok();
+    let path: Option<String> = with_conn(&state, |c| {
+        let path = c.query_row("SELECT file_path FROM materials WHERE id = ?1", [&id], |r| r.get(0)).optional()?;
+        c.execute("DELETE FROM materials WHERE id = ?1", [&id])?;
+        Ok(path)
+    })?;
+    // Uygulamanın kendi alanına kopyalanmış video dosyası da silinir (yer kaplamasın). Kullanıcının kendi
+    // klasöründeki (yolla eklenen) dosyalara dokunulmaz: yalnızca videolar klasörünün içindekiler silinir.
+    if let (Some(dir), Some(path)) = (dir, path) {
+        let p = std::path::PathBuf::from(path);
+        if p.parent() == Some(dir.as_path()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+
+// ───────────────────────────── Telefondan video ─────────────────────────────
+// Telefonda dosya yolu yoktur; seçilen video uygulamanın kendi alanına (`videolar`) parça parça kopyalanır.
+// Bellek şişmesin diye içerik veritabanına girmez; yalnızca yolu kaydedilir (başka cihazlara eşitlenmez).
+
+const VIDEO_DIR: &str = "videolar";
+
+fn video_dir(state: &State<AppState>) -> AppResult<std::path::PathBuf> {
+    let d = state
+        .db_path
+        .parent()
+        .ok_or_else(|| AppError::Invalid("Uygulama klasörü bulunamadı.".into()))?
+        .join(VIDEO_DIR);
+    std::fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+/// Dosyanın sonuna parça ekler. `offset`, dosyanın o anki boyutuna eşit olmalıdır (sıra bozulursa ya da
+/// aktarım yarım kalıp yeniden denenirse yanlış yere yazılmasın).
+pub(crate) fn append_part(path: &std::path::Path, offset: u64, bytes: &[u8], max: u64) -> AppResult<u64> {
+    use std::io::Write;
+    let len = std::fs::metadata(path)?.len();
+    if len != offset {
+        return Err(AppError::Invalid(format!("Video aktarımının sırası bozuldu ({len} / {offset} bayt). Yeniden deneyin.")));
+    }
+    if len + bytes.len() as u64 > max {
+        return Err(AppError::Invalid("Video 1 GB'tan büyük. Daha kısa ya da küçük bir video seçin.".into()));
+    }
+    let mut f = std::fs::OpenOptions::new().append(true).open(path)?;
+    f.write_all(bytes)?;
+    Ok(len + bytes.len() as u64)
+}
+
+fn video_path(state: &State<AppState>, id: &str) -> AppResult<std::path::PathBuf> {
+    let dir = video_dir(state)?;
+    let path: String = with_conn(state, |c| {
+        c.query_row("SELECT file_path FROM materials WHERE id = ?1 AND category = 'video'", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| AppError::Invalid("Video kaydı bulunamadı.".into()))
+    })?;
+    let p = std::path::PathBuf::from(path);
+    if p.parent() != Some(dir.as_path()) {
+        return Err(AppError::Invalid("Bu kayıt uygulama içine kopyalanmış bir video değil.".into()));
+    }
+    Ok(p)
+}
+
+/// Yeni video materyali: boş dosya ve kayıt oluşturur; parçalar `append_video_part` ile eklenir.
+#[tauri::command]
+pub fn begin_video_material(
+    state: State<AppState>, title: String, name: String, description: Option<String>, patient_id: Option<String>,
+) -> AppResult<String> {
+    let title = non_empty(&title, "Başlık")?;
+    let id = new_id();
+    let path = video_dir(&state)?.join(format!("{id}-{}", sanitize_file_name(&name)));
+    std::fs::File::create(&path)?;
+    let path_s = path.to_string_lossy().into_owned();
+    let made = with_conn(&state, |c| {
+        c.execute(
+            "INSERT INTO materials (id, title, category, file_path, description, patient_id) VALUES (?1, ?2, 'video', ?3, ?4, ?5)",
+            params![id, title, path_s, opt(&description), opt(&patient_id)],
+        )?;
         Ok(())
-    })
+    });
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn append_video_part(state: State<AppState>, id: String, offset: i64, data: String) -> AppResult<i64> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| AppError::Invalid("Video parçası alınamadı.".into()))?;
+    let path = video_path(&state, &id)?;
+    Ok(append_part(&path, offset.max(0) as u64, &bytes, MAX_MATERIAL_BYTES)? as i64)
+}
+
+/// Aktarım bittiğinde dosyanın boş olmadığını doğrular; toplam boyutu döndürür.
+#[tauri::command]
+pub fn finish_video_material(state: State<AppState>, id: String) -> AppResult<i64> {
+    let len = std::fs::metadata(video_path(&state, &id)?)?.len();
+    if len == 0 {
+        return Err(AppError::Invalid("Video dosyası boş (0 bayt). Telefonda indirilmiş olduğundan emin olup yeniden seçin.".into()));
+    }
+    Ok(len as i64)
 }
 
 // ───────────────────────────── Testler ─────────────────────────────
@@ -1942,6 +2043,23 @@ mod tests {
         // Video ve olmayan dosya gömülmez.
         assert!(embeddable_file("video", ok.to_str().unwrap()).is_none());
         assert!(embeddable_file("document", dir.join("yok.pdf").to_str().unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn video_parts_must_arrive_in_order_and_respect_the_limit() {
+        use crate::commands::append_part;
+        let dir = std::env::temp_dir().join(format!("mavi-ruh-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("v.mp4");
+        std::fs::write(&f, b"").unwrap();
+        assert_eq!(append_part(&f, 0, b"abc", 10).unwrap(), 3);
+        assert_eq!(append_part(&f, 3, b"defg", 10).unwrap(), 7);
+        // Sırası bozuk parça (aynı parça iki kez gelirse) dosyayı bozmaz.
+        assert!(append_part(&f, 3, b"defg", 10).is_err());
+        // Sınırı aşan parça reddedilir.
+        assert!(append_part(&f, 7, b"hijkl", 10).is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"abcdefg");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

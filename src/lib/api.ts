@@ -4,22 +4,72 @@ import { fromBase64, toBase64 } from "./share";
 const IS_ANDROID = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 
 /** Android: dosya, 1 MB'lık base64 parçalarıyla okunur (büyük ham bayt yanıtı orada boş gelebiliyor). */
-async function readChunked(cmd: "read_material_chunk" | "get_patient_file_chunk", id: string): Promise<ArrayBuffer> {
+async function chunkParts(cmd: "read_material_chunk" | "get_patient_file_chunk", id: string): Promise<Uint8Array<ArrayBuffer>[]> {
   const SIZE = 1024 * 1024;
   let cur = await invoke<{ total: number; data: string }>(cmd, { id, offset: 0, length: SIZE });
   const total = cur.total;
-  const out = new Uint8Array(total);
+  const parts: Uint8Array<ArrayBuffer>[] = [];
   let off = 0;
   for (;;) {
     const bytes = fromBase64(cur.data);
     if (bytes.length === 0) break;
-    out.set(bytes.subarray(0, Math.min(bytes.length, total - off)), off);
+    parts.push(bytes);
     off += bytes.length;
     if (off >= total) break;
     cur = await invoke<{ total: number; data: string }>(cmd, { id, offset: off, length: SIZE });
   }
   if (off < total) throw new Error(`Dosya eksik okundu (${off} / ${total} bayt). Eşitlemeyi yeniden deneyin.`);
+  return parts;
+}
+
+async function readChunked(cmd: "read_material_chunk" | "get_patient_file_chunk", id: string): Promise<ArrayBuffer> {
+  const parts = await chunkParts(cmd, id);
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
   return out.buffer;
+}
+
+/** Büyük dosyalar (video) için: içerik tek bir dev ArrayBuffer yerine parçalı Blob olarak toplanır. */
+export async function readMaterialBlob(id: string, type: string): Promise<Blob> {
+  if (IS_ANDROID) return new Blob(await chunkParts("read_material_chunk", id), { type });
+  return new Blob([asBuffer(await invoke<unknown>("read_material", { id }))], { type });
+}
+
+/**
+ * Telefondan seçilen videoyu uygulamanın kendi alanına parça parça kopyalar (bellek şişmez). Başarısız olursa
+ * yarım kalan kayıt ve dosya silinir.
+ */
+export async function addVideoMaterial(
+  input: { title: string; name: string; description?: string; patient_id?: string },
+  file: File,
+  onProgress: (ratio: number) => void,
+): Promise<string> {
+  const PART = 1.5 * 1024 * 1024;
+  const id = await invoke<string>("begin_video_material", {
+    title: input.title,
+    name: input.name,
+    description: input.description ?? null,
+    patientId: input.patient_id ?? null,
+  });
+  try {
+    let off = 0;
+    while (off < file.size) {
+      const buf = new Uint8Array(await file.slice(off, off + PART).arrayBuffer());
+      if (buf.length === 0) break;
+      await invoke<number>("append_video_part", { id, offset: off, data: toBase64(buf) });
+      off += buf.length;
+      onProgress(Math.min(1, off / file.size));
+    }
+    await invoke<number>("finish_video_material", { id });
+    return id;
+  } catch (e) {
+    await invoke("delete_material", { id }).catch(() => {});
+    throw e;
+  }
 }
 
 /** Ham bayt yanıtı: Android'in yedek iletişim yolunda sayı dizisi olarak gelebilir; her durumda ArrayBuffer'a çevrilir. */

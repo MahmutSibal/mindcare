@@ -115,7 +115,7 @@ export function useCall() {
     callRef.current?.replaceTrack("audio", localRef.current?.getAudioTracks()[0] ?? null);
   }, []);
 
-  const showVideo = async (bytes: ArrayBuffer, mime: string, title: string) => {
+  const showVideo = async (bytes: BlobPart, mime: string, title: string) => {
     if (screen) stopScreen();
     stopVideo();
     const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -137,7 +137,7 @@ export function useCall() {
     try {
       await el.play();
     } catch {
-      throw fail("Video oynatılamadı. Dosya biçimi desteklenmiyor olabilir; MP4 veya WebM kullanın.");
+      throw fail("Video bu cihazda oynatılamadı. Biçimi desteklenmiyor olabilir (iPhone/HEVC, MOV, MKV, AVI); MP4 (H.264) ya da WebM biçimine çevirip yeniden ekleyin.");
     }
     const vtrack = (el as HTMLVideoElement & { captureStream(): MediaStream }).captureStream().getVideoTracks()[0];
     if (!vtrack) throw fail("Videodan görüntü alınamadı.");

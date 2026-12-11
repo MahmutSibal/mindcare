@@ -37,8 +37,19 @@ async function pdfjs() {
 /** Baytlardan PDF açar. Bozuk ya da çok büyük belgelerde hata fırlatır. */
 export async function openPdf(bytes: Uint8Array): Promise<PdfDoc> {
   const m = await pdfjs();
+  // Çözücüler (JPEG2000, JBIG2, ICC), CMap ve yazı tipleri uygulamayla birlikte gelir (bkz. scripts/copy-pdfjs-assets.mjs);
+  // yoksa taranmış PDF'lerin sayfaları boş görünür. Adresler çalışma kolayca bulsun diye mutlaktır.
+  const base = new URL("pdfjs/", document.baseURI).href;
   // pdf.js veriyi devralır; çağıranın kopyası bozulmasın diye kopya verilir.
-  const task = m.getDocument({ data: bytes.slice(), useSystemFonts: true });
+  const task = m.getDocument({
+    data: bytes.slice(),
+    useSystemFonts: true,
+    wasmUrl: `${base}wasm/`,
+    cMapUrl: `${base}cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${base}standard_fonts/`,
+    iccUrl: `${base}iccs/`,
+  });
   const doc: PDFDocumentProxy = await task.promise;
   if (doc.numPages > MAX_PAGES) {
     void task.destroy();
@@ -50,8 +61,9 @@ export async function openPdf(bytes: Uint8Array): Promise<PdfDoc> {
       const page = await doc.getPage(Math.min(Math.max(1, n), doc.numPages));
       const base = page.getViewport({ scale: 1 });
       const aspect = Math.min(MAX_ASPECT, Math.max(MIN_ASPECT, base.width / base.height));
-      // Uzun kenar ~1600 px: net okunur, aktarım ve bellek makul.
-      const scale = 1600 / Math.max(base.width, base.height);
+      // Uzun kenar: bilgisayarda ~1600 px, dokunmatik cihazda (telefon/tablet) ~1200 px. Net okunur, bellek ve işlemci makul.
+      const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+      const scale = (coarse ? 1200 : 1600) / Math.max(base.width, base.height);
       const vp = page.getViewport({ scale });
       const canvas = document.createElement("canvas");
       canvas.width = Math.round(vp.width);

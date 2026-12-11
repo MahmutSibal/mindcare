@@ -265,6 +265,13 @@ function YouTubeEmbed({ id, title, videoId, start, closeBtn, control, onMediaSta
 
 function PdfOverlay({ url, title, closeBtn }: { url: string; title: string; closeBtn: React.ReactNode }) {
   const load = useCallback(async () => new Uint8Array(await (await fetch(url)).arrayBuffer()), [url]);
+  // Terapist PDF'i çizimle birlikte gösteriyorsa (ortak çizim) bu görünüm hemen devre dışı kalır; aynı PDF'i iki kez
+  // açıp telefonu yormamak için PDF yalnızca kısa bir süre sonra açılır.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setReady(true), 1200);
+    return () => clearTimeout(timer);
+  }, []);
   return (
     <div className="absolute inset-0 z-20 flex flex-col bg-black/95">
       <div className="flex shrink-0 items-center gap-2 px-3 py-2">
@@ -272,7 +279,7 @@ function PdfOverlay({ url, title, closeBtn }: { url: string; title: string; clos
         {closeBtn}
       </div>
       <div className="min-h-0 flex-1 px-2 pb-3">
-        <PdfPages load={load} t={t} dark />
+        {ready ? <PdfPages load={load} t={t} dark /> : <p className="p-6 text-center text-sm text-white/70">{t("Yükleniyor…")}</p>}
       </div>
     </div>
   );

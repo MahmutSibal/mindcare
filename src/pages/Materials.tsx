@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, FilePlus2, Link2, Quote, Trash2 } from "lucide-react";
 import { httpsUrl, isWebLink, parseYouTube } from "../lib/share";
-import { api, errorText, type Material, type MaterialCategory, type Patient } from "../lib/api";
+import { addVideoMaterial, api, errorText, type Material, type MaterialCategory, type Patient } from "../lib/api";
 import { takeNewItemOwner } from "../lib/scope";
 import { fmtDate } from "../lib/format";
 import { notifyDataChanged, useDataVersion } from "../lib/session";
@@ -28,7 +28,8 @@ export default function Materials() {
   const [filter, setFilter] = useState<string>(() => takeNewItemOwner() ?? "all");
   const owner = filter !== "all" && filter !== "general" ? filter : "";
   const nameOf = (id: string) => patients.find((p) => p.id === id)?.full_name ?? "Danışan";
-  const [draft, setDraft] = useState<{ title: string; category: MaterialCategory; file_path: string; description: string; patient_id: string; bytes?: Uint8Array } | null>(null);
+  const [draft, setDraft] = useState<{ title: string; category: MaterialCategory; file_path: string; description: string; patient_id: string; bytes?: Uint8Array; videoFile?: File } | null>(null);
+  const [uploading, setUploading] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [viewing, setViewing] = useState<Material | null>(null);
   /** Başka cihazdan gelen kayıtlarda yol o cihazın yoludur; yalnızca dosya adı gösterilir. */
@@ -49,8 +50,17 @@ export default function Materials() {
     e.target.value = "";
     if (!f) return;
     setError(null);
-    if (f.type.startsWith("video/")) {
-      setError("Videolar telefona eklenemez (çok büyük). YouTube bağlantısı olarak ekleyin.");
+    if (f.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mpe?g)$/i.test(f.name)) {
+      if (f.size === 0) {
+        setError("Video boş okundu (0 bayt). Dosya Drive gibi bir bulutta “çevrimdışı” ise önce telefona indirin, sonra yeniden seçin.");
+        return;
+      }
+      if (f.size > 1024 * 1024 * 1024) {
+        setError("Video 1 GB'tan büyük. Daha kısa ya da küçük bir video seçin.");
+        return;
+      }
+      setMode("file");
+      setDraft({ title: f.name.replace(/\.[^.]+$/, ""), category: "video", file_path: f.name, description: "", patient_id: owner, videoFile: f });
       return;
     }
     if (f.size > 25 * 1024 * 1024) {
@@ -99,7 +109,18 @@ export default function Materials() {
       input = { ...draft, file_path: url, category: parseYouTube(url) ? "video" : "document" };
     }
     try {
-      if (input.bytes && (input.category === "image" || input.category === "document")) {
+      if (input.videoFile) {
+        setUploading(0);
+        try {
+          await addVideoMaterial(
+            { title: input.title, name: input.file_path, description: input.description || undefined, patient_id: input.patient_id || undefined },
+            input.videoFile,
+            setUploading,
+          );
+        } finally {
+          setUploading(null);
+        }
+      } else if (input.bytes && (input.category === "image" || input.category === "document")) {
         await api.addMaterialFile(
           { title: input.title, name: input.file_path, category: input.category, description: input.description, patient_id: input.patient_id },
           input.bytes,
@@ -138,7 +159,7 @@ export default function Materials() {
         ref={fileInput}
         type="file"
         className="hidden"
-        accept="image/*,application/pdf,.pdf,.txt,.doc,.docx,.ppt,.pptx,.xls,.xlsx"
+        accept="image/*,video/*,application/pdf,.pdf,.txt,.doc,.docx,.ppt,.pptx,.xls,.xlsx"
         onChange={(e) => void onFile(e)}
       />
       <PageHeader title="Materyaller" subtitle="Seanslarda kullandığınız dosyalar. Dosyalar yerinde kalır; burada yalnızca kayıtları tutulur.">
@@ -186,7 +207,7 @@ export default function Materials() {
               {m.file_path && !isWebLink(m.file_path) && <p className="mt-2 truncate text-xs text-faint" title={m.file_path}>{baseName(m.file_path)}</p>}
               {m.file_path && isWebLink(m.file_path) && <p className="mt-2 truncate text-xs text-faint" title={m.file_path}>{m.file_path}</p>}
               <div className="mt-3 flex justify-end gap-1">
-                {m.file_path && !isWebLink(m.file_path) && m.available && (
+                {m.file_path && !isWebLink(m.file_path) && m.available && !(isAndroid && m.category === "video") && (
                   <Button variant="ghost" className="px-2 py-1.5 text-xs" onClick={() => openFile(m)}><ExternalLink size={14} /> Aç</Button>
                 )}
                 <Button variant="ghost" className="px-2 py-1.5 text-xs hover:text-danger" onClick={async () => { await api.deleteMaterial(m.id); notifyDataChanged(); }}>
@@ -250,9 +271,17 @@ export default function Materials() {
                   : "YouTube bağlantısı değil: danışana 'Bağlantıyı aç' düğmesi olarak gösterilir."}
               </p>
             )}
+            {uploading !== null && (
+              <div>
+                <div className="h-2 overflow-hidden rounded-full bg-card">
+                  <div className="h-full bg-accent transition-all" style={{ width: `${Math.round(uploading * 100)}%` }} />
+                </div>
+                <p className="mt-1 text-xs text-muted">Video uygulamanın içine kopyalanıyor: %{Math.round(uploading * 100)}. Bitene kadar ekranı kapatmayın.</p>
+              </div>
+            )}
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="ghost" onClick={() => setDraft(null)}>Vazgeç</Button>
-              <Button type="submit">Ekle</Button>
+              <Button type="button" variant="ghost" onClick={() => setDraft(null)} disabled={uploading !== null}>Vazgeç</Button>
+              <Button type="submit" disabled={uploading !== null}>{uploading !== null ? "Kopyalanıyor…" : "Ekle"}</Button>
             </div>
           </form>
         </Modal>

@@ -36,3 +36,7 @@ patient/_test-*
 *.jks
 *.keystore
 keystore.properties
+
+# pdf.js çözücü dosyaları (scripts/copy-pdfjs-assets.mjs üretir)
+public/pdfjs
+patient/public/pdfjs

@@ -1,7 +1,7 @@
 // Terapist tarafı: "Hastaya Göster". Görsel, belge ve alıntı veri kanalından gönderilir;
 // video ise bilgisayarda oynatılıp görüntü/ses olarak yayınlanır (useCall.showVideo).
 
-import { api, type Material } from "../../lib/api";
+import { api, readMaterialBlob, type Material } from "../../lib/api";
 import {
   CHUNK_BYTES, extensionOf, fmtBytes, httpsUrl, isSafeImage, isWebLink, makePacer, MAX_FILE_SHARE_BYTES, mimeFor, toBase64,
 } from "../../lib/share";
@@ -51,8 +51,9 @@ export async function showMaterial(call: CallApi, m: Material, update: (s: Share
   }
 
   if (m.category === "video") {
-    const bytes = await api.readMaterial(m.id);
-    await call.showVideo(bytes, mimeFor(m.file_path), m.title);
+    const mime = mimeFor(m.file_path);
+    const blob = await readMaterialBlob(m.id, mime);
+    await call.showVideo(blob, mime, m.title);
     update({ material: m, shareId: null, status: "video", progress: 1 });
     return;
   }
