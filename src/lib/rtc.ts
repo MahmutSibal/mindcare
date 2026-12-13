@@ -117,6 +117,7 @@ export interface CallStats {
 }
 
 export interface CallHandlers {
+  onMediaError?: (message: string) => void;
   onState: (s: CallState) => void;
   onRemoteStream: (s: MediaStream | null) => void;
   onStats?: (s: CallStats) => void;
@@ -166,7 +167,11 @@ export type ChannelMessage =
   | { type: "material_received"; id: string }
   // Terapist → danışan: görüntüde ekran paylaşımı veya materyal videosu var mı. Danışan sayfası
   // bu durumda görüntüyü kırpmadan sığdırır (yatay ekran dikey telefonda yarım görünmesin).
-  | { type: "content_share"; active: boolean }
+  | { type: "content_share"; active: boolean; videoPaused?: boolean | null }
+  // Terapist → danışan: paylaşılan yerel video duraklatıldı mı. Danışan → terapist: danışan duraklat/oynat istedi
+  // (danışanın kendi ekranında duraklatması kaynağı durdurmaz; bu mesajla terapistin videosu da durur).
+  | { type: "video_state"; paused: boolean }
+  | { type: "video_control"; action: "play" | "pause" }
   // Kayıt (yalnızca danışanın açık onayıyla): terapist ister, danışan yanıtlar; kayıt sürerken iki taraf göstergeyi görür.
   | { type: "record_request" }
   | { type: "record_response"; accepted: boolean }
@@ -204,7 +209,7 @@ const CAMERA_QUALITY: Record<QualityPreset, { bitrate: number; scale: number; fp
 };
 
 export type Signal =
-  | { kind: "hello" }
+  | { kind: "hello"; attempt?: string }
   | { kind: "config"; iceServers: RTCIceServer[] }
   // `restart`: mevcut bağlantıda yeni ağ yolu arama (ICE restart); danışan bağlantıyı yıkmadan yanıtlar.
   | { kind: "offer"; sdp: RTCSessionDescriptionInit; restart?: boolean }
@@ -233,9 +238,12 @@ export const supabaseTransport: TransportFactory = async (room, onSignal) => {
         reject(new Error(`Sinyalleşme kanalına bağlanılamadı${err ? `: ${err.message}` : ""}`));
       }
     });
+  }).catch(async error => {
+    await supabase().removeChannel(ch).catch(() => {});
+    throw error;
   });
   return {
-    send: (s) => void ch.send({ type: "broadcast", event: "signal", payload: s }),
+    send: (s) => void ch.send({ type: "broadcast", event: "signal", payload: s }).catch(() => {}),
     close: async () => {
       await supabase().removeChannel(ch);
     },
@@ -283,6 +291,33 @@ export class Call {
   private lastBytes = { sent: 0, received: 0, at: 0 };
   private iceServers: RTCIceServer[];
   private closed = false;
+  private joinTimer?: ReturnType<typeof setTimeout>;
+  private attempt = "";
+  private readonly retired = new Set<string>();
+  private negotiated = new Map<string, RTCRtpSender>();
+
+  private stopJoining() {
+    clearTimeout(this.joinTimer);
+    this.joinTimer = undefined;
+  }
+
+  retryJoin() {
+    if (this.closed || this.role !== "guest" || !this.transport || this.pc?.connectionState === "connected") return;
+    this.stopJoining();
+    this.attempt = crypto.randomUUID();
+    this.h.onState(this.pc ? "reconnecting" : "connecting");
+    let count = 0;
+    const request = () => {
+      if (this.closed || this.pc?.connectionState === "connected") return;
+      if (++count > 3) {
+        this.h.onState("failed");
+        return;
+      }
+      this.send({ kind: "hello", attempt: this.attempt });
+      this.joinTimer = setTimeout(request, 6000);
+    };
+    request();
+  }
 
   constructor(
     private role: "host" | "guest",
@@ -298,7 +333,11 @@ export class Call {
   async start(): Promise<void> {
     this.h.onState(this.role === "host" ? "waiting" : "connecting");
     this.transport = await this.transportFactory(this.room, (s) => this.onSignal(s));
-    if (this.role === "guest") this.send({ kind: "hello" });
+    if (this.closed) {
+      await this.transport.close();
+      return;
+    }
+    if (this.role === "guest") this.retryJoin();
   }
 
   /** Teşhis ve test için: bağlantının o anki durumu. */
@@ -312,9 +351,16 @@ export class Call {
   }
 
   /** Kamera/mikrofon akışı değiştiğinde (ör. kamera kapatılıp açıldığında) iz güncellenir. */
-  replaceTrack(kind: "audio" | "video", track: MediaStreamTrack | null) {
-    const sender = this.pc?.getSenders().find((s) => s.track?.kind === kind || (!s.track && kind === "video"));
-    sender?.replaceTrack(track).catch(() => {});
+  async replaceTrack(kind: "audio" | "video", track: MediaStreamTrack | null, strict = false) {
+    if (!this.pc) return;
+    try {
+      const sender = this.negotiated.get(kind);
+      if (!sender) throw new Error("Medya kanalı bulunamadı.");
+      await sender.replaceTrack(track);
+    } catch (error) {
+      if (strict) throw error;
+      this.h.onMediaError?.("Ses veya görüntü aktarılamadı. Cihazınızı yeniden seçin.");
+    }
   }
 
   /**
@@ -379,6 +425,7 @@ export class Call {
   async hangup(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.stopJoining();
     this.send({ kind: "bye" });
     this.teardownPeer();
     await this.transport?.close();
@@ -411,6 +458,8 @@ export class Call {
     if (pc.signalingState === "stable") {
       await pc.setLocalDescription(await pc.createOffer({ iceRestart: true }));
       this.send({ kind: "offer", sdp: pc.localDescription!.toJSON(), restart: true });
+    } else if (pc.signalingState === "have-local-offer" && pc.localDescription) {
+      this.send({ kind: "offer", sdp: pc.localDescription.toJSON(), restart: true });
     }
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
     this.recoveryTimer = setTimeout(() => {
@@ -439,6 +488,7 @@ export class Call {
     if (this.pc !== pc || this.closed) return;
     const st = pc.connectionState;
     if (st === "connected") {
+      this.stopJoining();
       this.clearRecovery();
       this.h.onState("connected");
       this.applySenderPreferences().catch(() => {});
@@ -459,7 +509,7 @@ export class Call {
       // Danışan: terapistin yeni yol araması işe yaramazsa bağlantının baştan kurulmasını iste.
       this.rebuildTimer = setTimeout(() => {
         this.rebuildTimer = null;
-        if (this.pc === pc && pc.connectionState !== "connected") this.send({ kind: "hello" });
+        if (this.pc === pc && pc.connectionState !== "connected") this.retryJoin();
       }, GUEST_REBUILD_AFTER_MS);
     }
   }
@@ -470,6 +520,11 @@ export class Call {
       switch (s.kind) {
         case "hello":
           if (this.role !== "host") return;
+          // Gecikmiş tekrarlar çalışan bağlantıyı bozmamalı.
+          if (s.attempt && s.attempt === this.attempt && this.pc?.connectionState === "connected") return;
+          if (s.attempt && this.retired.has(s.attempt)) return;
+          if (this.attempt && this.attempt !== s.attempt) this.retired.add(this.attempt);
+          this.attempt = s.attempt ?? "";
           // Danışan (yeniden) katıldı: yeni bağlantı kur.
           this.teardownPeer();
           this.send({ kind: "config", iceServers: this.iceServers });
@@ -500,6 +555,15 @@ export class Call {
           this.teardownPeer();
           await this.createPeer();
           await this.pc!.setRemoteDescription(s.sdp);
+          // Yan?t veren taraf, teklifteki g?r?nt? kanal?n? kullanmal?.
+          if (!this.negotiated.has("video")) {
+            const slot = this.pc!.getTransceivers().find(t => t.receiver.track.kind === "video");
+            if (slot) {
+              slot.direction = "sendrecv";
+              slot.sender.setStreams(this.localStream);
+              this.negotiated.set("video", slot.sender);
+            }
+          }
           await this.flushIce();
           await this.pc!.setLocalDescription(await this.pc!.createAnswer());
           this.send({ kind: "answer", sdp: this.pc!.localDescription!.toJSON() });
@@ -510,14 +574,17 @@ export class Call {
           await this.flushIce();
           break;
         case "ice":
-          if (this.pc?.remoteDescription) await this.pc.addIceCandidate(s.candidate);
+          if (this.pc?.remoteDescription) await this.pc.addIceCandidate(s.candidate).catch(() => {});
           else this.pendingIce.push(s.candidate);
           break;
         case "bye":
+          this.stopJoining();
           this.teardownPeer();
           if (this.role === "host") this.h.onState("waiting");
           else {
             this.closed = true;
+            void this.transport?.close().catch(() => {});
+            this.transport = null;
             this.h.onState("ended");
           }
           break;
@@ -536,7 +603,13 @@ export class Call {
   private async createPeer() {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers, bundlePolicy: "max-bundle" });
     this.pc = pc;
-    for (const t of this.localStream.getTracks()) pc.addTrack(t, this.localStream);
+    for (const t of this.localStream.getTracks()) {
+      this.negotiated.set(t.kind, pc.addTrack(t, this.localStream));
+    }
+    if (this.role === "host" && !this.negotiated.has("video")) {
+      const slot = pc.addTransceiver("video", { direction: "sendrecv", streams: [this.localStream] });
+      this.negotiated.set("video", slot.sender);
+    }
     // H.264 zorlaması kaldırıldı: dar bağlantıda donanım kodlayıcı hedef bit hızını aşıp
     // ses/görüntüyü geciktirdi (10 Kas 2026 denemesi). Tarayıcının kendi kodek sırası kullanılır.
     pc.onicecandidate = (e) => e.candidate && this.send({ kind: "ice", candidate: e.candidate.toJSON() });
@@ -576,6 +649,7 @@ export class Call {
     this.dc = null;
     this.live?.close();
     this.live = null;
+    this.negotiated.clear();
     this.pc?.close();
     this.pc = null;
     this.pendingIce = [];
@@ -700,8 +774,8 @@ export function outputSelectable(): boolean {
 export async function openInputTrack(kind: "audio" | "video", deviceId: string): Promise<MediaStreamTrack> {
   const s = await navigator.mediaDevices.getUserMedia(
     kind === "audio"
-      ? { audio: { ...voiceConstraints(), deviceId: { exact: deviceId } } }
-      : { video: { ...VIDEO_IDEAL, deviceId: { exact: deviceId } } },
+      ? { audio: { ...voiceConstraints(), deviceId: deviceId ? { exact: deviceId } : undefined } }
+      : { video: { ...VIDEO_IDEAL, deviceId: deviceId ? { exact: deviceId } : undefined } },
   );
   return (kind === "audio" ? s.getAudioTracks() : s.getVideoTracks())[0]!;
 }
@@ -712,14 +786,15 @@ export function applySink(el: HTMLMediaElement | null, deviceId: string) {
   if (m?.setSinkId && deviceId) void m.setSinkId(deviceId).catch(() => {});
 }
 
-export async function getLocalMedia(): Promise<MediaStream> {
+export async function getLocalMedia(audioOnly = false): Promise<MediaStream> {
   try {
     return await navigator.mediaDevices.getUserMedia({
-      video: VIDEO_IDEAL,
+      video: audioOnly ? false : VIDEO_IDEAL,
       audio: voiceConstraints(),
     });
   } catch (e: any) {
-    if (e?.name === "NotAllowedError") throw new Error("Kamera ve mikrofon izni reddedildi.");
+    if (audioOnly) throw new Error("Mikrofon açılamadı. İzni ve cihazı kontrol edin.");
+    if (e?.name === "NotAllowedError") throw new Error("Kamera veya mikrofon izni reddedildi.");
     if (e?.name === "NotFoundError") {
       // Kamera yoksa yalnızca ses dene.
       try {
@@ -730,4 +805,20 @@ export async function getLocalMedia(): Promise<MediaStream> {
     }
     throw new Error("Kamera/mikrofon açılamadı.");
   }
+}
+
+/** Önce karşı tarafa aktar, ardından eski cihazı serbest bırak. */
+export async function commitInput(stream: MediaStream, track: MediaStreamTrack, call?: Call | null) {
+  const previous = stream.getTracks().find(t => t.kind === track.kind);
+  try {
+    await call?.replaceTrack(track.kind as "audio" | "video", track, true);
+  } catch {
+    track.stop();
+    throw new Error("Cihaz değiştirilemedi. Önceki aygıtı kontrol edin.");
+  }
+  if (previous) {
+    stream.removeTrack(previous);
+    previous.stop();
+  }
+  stream.addTrack(track);
 }

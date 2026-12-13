@@ -76,6 +76,8 @@ const EN: Record<string, string> = {
   "Kamera ve mikrofonu aç": "Turn on camera and microphone",
   "Kamera": "Camera",
   "Sesi aç": "Turn sound on",
+  "Duraklat": "Pause",
+  "Devam et": "Resume",
   "Önceki sayfa": "Previous page",
   "Sonraki sayfa": "Next page",
   "Sayfa hazırlanıyor…": "Preparing page…",

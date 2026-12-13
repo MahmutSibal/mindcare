@@ -21,12 +21,12 @@ const MAX_PAGES = 500;
 const MIN_ASPECT = 0.4;
 const MAX_ASPECT = 2.5;
 
-let lib: Promise<typeof import("pdfjs-dist")> | null = null;
+let lib: Promise<typeof import("pdfjs-dist/legacy/build/pdf.mjs")> | null = null;
 async function pdfjs() {
   if (!lib) {
     lib = (async () => {
-      const m = await import("pdfjs-dist");
-      const worker = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+      const m = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const worker = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
       m.GlobalWorkerOptions.workerSrc = worker;
       return m;
     })();
