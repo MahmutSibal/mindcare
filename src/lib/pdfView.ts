@@ -1,3 +1,4 @@
+import "./pdfCompatibility.js";
 // PDF sayfalarını görsele çevirir (pdf.js). Terapist ve danışan aynı sayfayı aynı oranla çizer; ortak çizim
 // bu görselin üzerine yapılır. pdf.js yalnızca ilk PDF açıldığında yüklenir (sayfa başlangıcı yavaşlamasın).
 
@@ -26,7 +27,7 @@ async function pdfjs() {
   if (!lib) {
     lib = (async () => {
       const m = await import("pdfjs-dist/legacy/build/pdf.mjs");
-      const worker = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
+      const worker = new URL("pdfjs/pdf.worker.compat.js", document.baseURI).href;
       m.GlobalWorkerOptions.workerSrc = worker;
       return m;
     })();

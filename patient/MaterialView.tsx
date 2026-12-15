@@ -21,6 +21,7 @@ export interface IncomingMaterial {
   text?: string;
   progress: number;
   url?: string;
+  blob?: Blob;
   /** Doğrulanmış https bağlantısı (kind: "link"). */
   link?: string;
 }
@@ -91,9 +92,14 @@ export function useIncomingMaterial(ack: (id: string) => void) {
           const p = parts.current;
           if (!p || p.meta.id !== m.id) return true;
           parts.current = null;
-          const url = URL.createObjectURL(new Blob(p.chunks, { type: p.meta.mime }));
+          if (p.received !== p.meta.size) {
+            clear();
+            return true;
+          }
+          const blob = new Blob(p.chunks, { type: p.meta.mime });
+          const url = URL.createObjectURL(blob);
           objectUrl.current = url;
-          setCurrent({ ...p.meta, progress: 1, url });
+          setCurrent({ ...p.meta, progress: 1, url, blob });
           ack(m.id);
           return true;
         }
@@ -263,8 +269,8 @@ function YouTubeEmbed({ id, title, videoId, start, closeBtn, control, onMediaSta
   );
 }
 
-function PdfOverlay({ url, title, closeBtn }: { url: string; title: string; closeBtn: React.ReactNode }) {
-  const load = useCallback(async () => new Uint8Array(await (await fetch(url)).arrayBuffer()), [url]);
+function PdfOverlay({ blob, title, closeBtn }: { blob: Blob; title: string; closeBtn: React.ReactNode }) {
+  const load = useCallback(async () => new Uint8Array(await blob.arrayBuffer()), [blob]);
   // Terapist PDF'i çizimle birlikte gösteriyorsa (ortak çizim) bu görünüm hemen devre dışı kalır; aynı PDF'i iki kez
   // açıp telefonu yormamak için PDF yalnızca kısa bir süre sonra açılır.
   const [ready, setReady] = useState(false);
@@ -293,8 +299,8 @@ export default function MaterialView({ item, onClose, control, onMediaState }: {
 }) {
   // Görüşme sayfasından ayrılmadan kaydet (bkz. saveFile).
   const save = async () => {
-    if (!item.url) return;
-    const blob = await (await fetch(item.url)).blob();
+    const blob = item.blob;
+    if (!blob) return;
     await saveFile(blob, safeName(item.title, item.mime));
   };
   const closeBtn = (
@@ -372,8 +378,8 @@ export default function MaterialView({ item, onClose, control, onMediaState }: {
   }
 
   // PDF: doğrudan, sayfa sayfa gösterilir (indirme yok). Terapist ortak çizim açtıysa görüntüyü o gösterir.
-  if (item.kind === "document" && item.url && isPdf(item.mime)) {
-    return <PdfOverlay url={item.url} title={item.title} closeBtn={closeBtn} />;
+  if (item.kind === "document" && item.blob && isPdf(item.mime)) {
+    return <PdfOverlay key={item.id} blob={item.blob} title={item.title} closeBtn={closeBtn} />;
   }
 
   // Diğer belge türleri (çalıştırılabilir içerik olabilir) tarayıcıda gösterilemez; yalnızca indirilebilir.

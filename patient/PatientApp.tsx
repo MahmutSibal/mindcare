@@ -202,43 +202,58 @@ export default function PatientApp() {
   }, [board.session?.backdropId, material.current?.id, material.current?.url]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Terapist PDF üzerinde çiziyorsa: gelen PDF'nin ilgili sayfası görsele çevrilip tuvale arka plan olur.
-  const pdfDoc = useRef<{ id: string; doc: PdfDoc } | null>(null);
-  const pdfUrl = useRef<string | null>(null);
+  const [pdfRetry, setPdfRetry] = useState(0);
+  const [pdfError, setPdfError] = useState(false);
+  const pdfId = board.session?.pdf ? board.session.backdropId : null;
+  const pdfPage = board.session?.pdf?.page;
+  const pdfBlob = pdfId && material.current?.id === pdfId ? material.current.blob : undefined;
+  const [loadedPdf, setLoadedPdf] = useState<{ blob: Blob; doc: PdfDoc } | null>(null);
   useEffect(() => {
-    const s = board.session;
-    const cur = material.current;
-    if (!s?.pdf || !s.backdropId || !cur || cur.id !== s.backdropId || !cur.url) return;
+    setPdfError(false);
+    setLoadedPdf(null);
+    if (!pdfId) return;
+    if (!pdfBlob) {
+      const timer = setTimeout(() => setPdfError(true), 15000);
+      return () => clearTimeout(timer);
+    }
     let live = true;
-    (async () => {
+    let doc: PdfDoc | undefined;
+    void (async () => {
       try {
-        if (pdfDoc.current?.id !== cur.id) {
-          pdfDoc.current?.doc.destroy();
-          pdfDoc.current = null;
-          const bytes = new Uint8Array(await (await fetch(cur.url!)).arrayBuffer());
-          pdfDoc.current = { id: cur.id, doc: await openPdf(bytes) };
-        }
-        const img = await pdfDoc.current!.doc.render(s.pdf!.page);
-        if (!live) {
-          URL.revokeObjectURL(img.url);
-          return;
-        }
-        const old = pdfUrl.current;
-        pdfUrl.current = img.url;
-        setBackdropUrl(img.url);
-        if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
+        const bytes = new Uint8Array(await pdfBlob.arrayBuffer());
+        if (!live) return;
+        doc = await openPdf(bytes);
+        if (live) setLoadedPdf({ blob: pdfBlob, doc });
+        else doc.destroy();
       } catch {
-        /* PDF açılamadı: boş tuval kalır */
+        if (live) setPdfError(true);
       }
     })();
-    return () => {
-      live = false;
-    };
-  }, [board.session?.id, board.session?.pdf?.page, board.session?.backdropId, material.current?.id, material.current?.url]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { live = false; doc?.destroy(); };
+  }, [pdfId, pdfBlob, pdfRetry]);
+
+  useEffect(() => {
+    if (!pdfPage) return;
+    setBackdropUrl(null);
+    if (!loadedPdf || loadedPdf.blob !== pdfBlob) return;
+    let live = true;
+    let url: string | undefined;
+    setPdfError(false);
+    void loadedPdf.doc.render(pdfPage).then(img => {
+      if (!live) return URL.revokeObjectURL(img.url);
+      url = img.url;
+      const image = new Image();
+      image.onload = () => { if (live) setBackdropUrl(img.url); };
+      image.onerror = () => { if (live) setPdfError(true); };
+      image.src = img.url;
+    }).catch(() => { if (live) setPdfError(true); });
+    return () => { live = false; if (url) URL.revokeObjectURL(url); };
+  }, [board.session?.id, pdfPage, loadedPdf, pdfBlob]);
 
   // Geri tuşu: açık ekranı kapatır, görüşmeden çıkarmaz (bkz. backStack.ts).
   const [backHint, setBackHint] = useState(false);
   useBackClose(homework.length > 0 && homeworkOpen, () => setHomeworkOpen(false));
-  useBackClose(!!material.current, material.clear);
+  useBackClose(!!material.current && !board.session?.pdf, material.clear);
   useBackClose(!!board.session && boardVisible, () => setBoardVisible(false));
   useBackClose(!!test, () => {
     /* Test doldurulurken geri tuşu testi kapatmaz (cevaplar kaybolmasın). */
@@ -564,6 +579,8 @@ export default function PatientApp() {
             <BoardOverlay
               boardApi={board}
               backdropUrl={backdropUrl}
+              pdfError={pdfError}
+              onRetry={() => setPdfRetry(n => n + 1)}
               onMinimize={() => setBoardVisible(false)}
               video={remote ? <VideoEl stream={remote} muted /> : null}
               selfVideo={local && camOn ? <VideoEl stream={local} muted mirrored={facing === "user"} /> : null}
