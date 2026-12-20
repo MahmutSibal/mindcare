@@ -15,6 +15,7 @@ import { age, fmtDate, fmtDateTime, initials, plainText } from "../lib/format";
 import { notifyDataChanged, useActiveSession, useDataVersion } from "../lib/session";
 import { HomeworkCard, useHomeworkDeliveryReceipts } from "../components/workspace/Homework";
 import { forPatient, setNewItemOwner } from "../lib/scope";
+import TopicSections from "../components/TopicSections";
 import { hideMaterial, showMaterial as shareMaterial, type SharedMaterial } from "../components/workspace/materialShare";
 import { errorText } from "../lib/api";
 import { maxScore, parseAnswers, parseDefinition } from "../lib/tests";
@@ -225,7 +226,7 @@ export default function Workspace({ patientId, onSelectPatient, onNavigate, visi
   const drawOnFile = async (f: PatientFileMeta) => {
     try {
       const bytes = new Uint8Array(await api.getPatientFile(f.id));
-      await drawOnMaterial({ id: `file:${f.id}`, title: f.name, category: "image", file_path: f.name, description: null, created_at: f.created_at, patient_id: null, available: true }, bytes);
+      await drawOnMaterial({ id: `file:${f.id}`, title: f.name, category: "image", file_path: f.name, description: null, created_at: f.created_at, patient_id: null, available: true, topic: null }, bytes);
     } catch (e) {
       setShareError(errorText(e));
     }
@@ -624,8 +625,11 @@ export function MaterialLibrary({ materials, scope, onShow, onDraw, onAll, conne
       {materials.length === 0 ? (
         <Empty text={scope ? `${scope.name} için özel materyal yok. "Bu danışana materyal ekle" ile ekleyin ya da genel kütüphaneyi açın.` : "Materyal yok. Materyaller sayfasından ekleyin."} />
       ) : (
+        <TopicSections
+          items={materials}
+          renderItems={(its) => (
         <ul className="space-y-1.5">
-          {materials.map((m) => (
+          {its.map((m) => (
             <li key={m.id} className="flex items-center gap-2.5 rounded-lg bg-card/70 p-2">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent">
                 <CategoryIcon c={m.category} size={18} />
@@ -657,6 +661,8 @@ export function MaterialLibrary({ materials, scope, onShow, onDraw, onAll, conne
             </li>
           ))}
         </ul>
+          )}
+        />
       )}
       {error && <p className="mt-2 text-xs text-danger">{error}</p>}
     </Card>

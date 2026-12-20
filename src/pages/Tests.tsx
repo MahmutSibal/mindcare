@@ -9,6 +9,7 @@ import {
   type TestQuestion,
 } from "../lib/tests";
 import PageHeader from "../components/PageHeader";
+import TopicSections, { topicsOf } from "../components/TopicSections";
 import { Button, Empty, Field, inputCls, Modal } from "../components/ui";
 
 export default function Tests() {
@@ -50,8 +51,11 @@ export default function Tests() {
       {shown.length === 0 ? (
         <Empty icon={<ClipboardList size={28} />} text={filter === "all" ? "Henüz test oluşturulmadı." : "Bu görünümde test yok."} />
       ) : (
+        <TopicSections
+          items={shown}
+          renderItems={(its) => (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] gap-3">
-          {shown.map((t) => {
+          {its.map((t) => {
             const def = parseDefinition(t.definition_json);
             const max = maxScore(def);
             return (
@@ -83,9 +87,11 @@ export default function Tests() {
             );
           })}
         </div>
+          )}
+        />
       )}
 
-      {editing && <TestEditor test={editing === "new" ? null : editing} patients={patients} defaultOwner={owner} onClose={() => setEditing(null)} />}
+      {editing && <TestEditor test={editing === "new" ? null : editing} patients={patients} defaultOwner={owner} topics={topicsOf(list)} onClose={() => setEditing(null)} />}
       {deleting && (
         <Modal title="Testi sil" onClose={() => setDeleting(null)}>
           <p className="text-sm text-muted">
@@ -113,12 +119,13 @@ export default function Tests() {
 
 // ───────────────────────────── Test düzenleyici ─────────────────────────────
 
-function TestEditor({ test, patients, defaultOwner, onClose }: { test: Test | null; patients: Patient[]; defaultOwner: string; onClose: () => void }) {
+function TestEditor({ test, patients, defaultOwner, topics, onClose }: { test: Test | null; patients: Patient[]; defaultOwner: string; topics: string[]; onClose: () => void }) {
   const initial: TestDefinition = test
     ? parseDefinition(test.definition_json)
     : { options: FREQUENCY_SCALE, questions: [{ id: newQuestionId(), text: "", kind: "scale" }] };
   const [title, setTitle] = useState(test?.title ?? "");
   const [ownerId, setOwnerId] = useState(test ? (test.patient_id ?? "") : defaultOwner);
+  const [topic, setTopic] = useState(test?.topic ?? "");
   const [instructions, setInstructions] = useState(test?.instructions ?? "");
   const [options, setOptions] = useState<TestOption[]>(initial.options);
   const [questions, setQuestions] = useState<TestQuestion[]>(initial.questions);
@@ -147,12 +154,13 @@ function TestEditor({ test, patients, defaultOwner, onClose }: { test: Test | nu
       questions: questions.map((q) => ({ ...q, text: q.text.trim() })),
     };
     try {
-      await api.saveTest(test?.id ?? null, {
+      const savedId = await api.saveTest(test?.id ?? null, {
         title,
         instructions,
         definition_json: JSON.stringify(definition),
         patient_id: ownerId,
       });
+      await api.setTestTopic(savedId, topic);
       notifyDataChanged();
       onClose();
     } catch (e) {
@@ -165,6 +173,10 @@ function TestEditor({ test, patients, defaultOwner, onClose }: { test: Test | nu
       <div className="space-y-4">
         <Field label="Test adı">
           <input className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} autoFocus placeholder="Örn. Haftalık duygu durum değerlendirmesi" />
+        </Field>
+        <Field label="Konu başlığı" hint="İsteğe bağlı. Aynı başlığı yazdığınız testler kütüphanede tek başlık altında toplanır.">
+          <input className={inputCls} list="test-konulari" value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Örn. Kaygı" maxLength={60} />
+          <datalist id="test-konulari">{topics.map((t) => <option key={t} value={t} />)}</datalist>
         </Field>
         <Field label="Kimin için?" hint="Danışana özel test yalnızca o danışanın profilinde görünür.">
           <select className={inputCls} value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>

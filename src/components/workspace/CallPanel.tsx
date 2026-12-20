@@ -1,3 +1,4 @@
+import { usePlayback, useInputRecovery } from "../../lib/useMediaRecovery";
 import { useEffect, useRef, useState } from "react";
 import {
   Check, Copy, Info, Lock, MessageCircle, Mic, MicOff, MonitorUp, MoreVertical, PhoneOff, RefreshCw, ShieldAlert, Signal, Video, VideoOff, Wifi,
@@ -30,7 +31,10 @@ function VideoEl({ stream, muted, mirrored, className, sinkId }: {
   useEffect(() => {
     applySink(ref.current, sinkId ?? "");
   }, [sinkId, stream]);
+  const resume = usePlayback(ref, stream, muted);
   return (
+    <>
+    {resume && <button className="absolute inset-x-4 top-12 z-40 rounded bg-white p-3 text-black" onClick={resume}>Sesi ve görüntüyü başlat</button>}
     <video
       ref={ref}
       autoPlay
@@ -38,6 +42,7 @@ function VideoEl({ stream, muted, mirrored, className, sinkId }: {
       muted={muted}
       className={cx("h-full w-full object-cover", mirrored && "-scale-x-100", className)}
     />
+    </>
   );
 }
 
@@ -95,13 +100,14 @@ export default function CallPanel({ call, patient }: { call: CallApi; patient: P
   const [devices, setDevices] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const begin = async () => {
+  const recover = useInputRecovery(call.local, call.micOn, call.camOn, call.switchInput);
+  const begin = async (audioOnly = false) => {
     if (!patient) return;
     setBusy(true);
     try {
       if (!active.session) await active.start(patient.id);
       else if (active.session.patient_id !== patient.id) return;
-      await call.start();
+      await call.start(audioOnly);
     } finally {
       setBusy(false);
     }
@@ -118,6 +124,8 @@ export default function CallPanel({ call, patient }: { call: CallApi; patient: P
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 rounded-xl border border-line bg-panel p-2.5">
       <ConnectionStatusHeader call={call} />
+      {recover && <button className="bg-warn p-2 text-black" onClick={recover}>Cihaz kesintisi · Ses ve görüntüyü geri yükle</button>}
+      {call.remote && call.error && <button className="text-danger" onClick={call.clearError}>{call.error} ×</button>}
 
       {/* VideoGrid */}
       <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl bg-bg">
@@ -133,9 +141,10 @@ export default function CallPanel({ call, patient }: { call: CallApi; patient: P
                     ? `${active.session!.patient_name} ile bir seans sürüyor. Önce o seansı bitirin.`
                     : "Görüntülü görüşme için bir davet bağlantısı oluşturun. Danışan bağlantıya tarayıcıdan katılır, uygulama kurması gerekmez."}
                 </p>
-                <Button onClick={begin} disabled={!patient || busy || !!otherPatientInSession}>
+                <Button onClick={() => void begin()} disabled={!patient || busy || !!otherPatientInSession}>
                   <Video size={16} /> {busy ? "Hazırlanıyor…" : "Görüntülü Görüşme Başlat"}
                 </Button>
+                <Button variant="subtle" onClick={() => void begin(true)} disabled={!patient || busy || !!otherPatientInSession}>Yalnız sesle başlat</Button>
               </>
             ) : (
               <WaitingForPatient call={call} name={patient?.full_name ?? ""} />

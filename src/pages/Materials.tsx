@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ExternalLink, FilePlus2, Link2, Quote, Trash2 } from "lucide-react";
+import { ExternalLink, FilePlus2, FolderInput, Link2, Quote, Trash2 } from "lucide-react";
 import { httpsUrl, isWebLink, parseYouTube } from "../lib/share";
 import { addVideoMaterial, api, errorText, type Material, type MaterialCategory, type Patient } from "../lib/api";
 import { takeNewItemOwner } from "../lib/scope";
@@ -9,6 +9,7 @@ import { notifyDataChanged, useDataVersion } from "../lib/session";
 import PageHeader from "../components/PageHeader";
 import MaterialViewer, { canPreview } from "../components/MaterialViewer";
 import { CATEGORY_LABEL, CategoryIcon } from "../components/category";
+import TopicSections, { topicsOf } from "../components/TopicSections";
 import { Button, Empty, Field, inputCls, Modal } from "../components/ui";
 
 function guessCategory(path: string): MaterialCategory {
@@ -28,7 +29,8 @@ export default function Materials() {
   const [filter, setFilter] = useState<string>(() => takeNewItemOwner() ?? "all");
   const owner = filter !== "all" && filter !== "general" ? filter : "";
   const nameOf = (id: string) => patients.find((p) => p.id === id)?.full_name ?? "Danışan";
-  const [draft, setDraft] = useState<{ title: string; category: MaterialCategory; file_path: string; description: string; patient_id: string; bytes?: Uint8Array; videoFile?: File } | null>(null);
+  const [draft, setDraft] = useState<{ title: string; category: MaterialCategory; file_path: string; description: string; patient_id: string; topic: string; bytes?: Uint8Array; videoFile?: File } | null>(null);
+  const [moving, setMoving] = useState<{ m: Material; topic: string } | null>(null);
   const [uploading, setUploading] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [viewing, setViewing] = useState<Material | null>(null);
@@ -60,7 +62,7 @@ export default function Materials() {
         return;
       }
       setMode("file");
-      setDraft({ title: f.name.replace(/\.[^.]+$/, ""), category: "video", file_path: f.name, description: "", patient_id: owner, videoFile: f });
+      setDraft({ title: f.name.replace(/\.[^.]+$/, ""), category: "video", file_path: f.name, description: "", patient_id: owner, topic: "", videoFile: f });
       return;
     }
     if (f.size > 25 * 1024 * 1024) {
@@ -78,7 +80,7 @@ export default function Materials() {
       category: f.type.startsWith("image/") ? "image" : "document",
       file_path: f.name,
       description: "",
-      patient_id: owner,
+      patient_id: owner, topic: "",
       bytes,
     });
   };
@@ -92,7 +94,7 @@ export default function Materials() {
     if (typeof path !== "string") return;
     const name = path.split(/[\\/]/).pop() ?? "";
     setMode("file");
-    setDraft({ title: name.replace(/\.[^.]+$/, ""), category: guessCategory(path), file_path: path, description: "", patient_id: owner });
+    setDraft({ title: name.replace(/\.[^.]+$/, ""), category: guessCategory(path), file_path: path, description: "", patient_id: owner, topic: "" });
   };
 
   const save = async (e: React.FormEvent) => {
@@ -109,10 +111,11 @@ export default function Materials() {
       input = { ...draft, file_path: url, category: parseYouTube(url) ? "video" : "document" };
     }
     try {
+      let newId: string;
       if (input.videoFile) {
         setUploading(0);
         try {
-          await addVideoMaterial(
+          newId = await addVideoMaterial(
             { title: input.title, name: input.file_path, description: input.description || undefined, patient_id: input.patient_id || undefined },
             input.videoFile,
             setUploading,
@@ -121,13 +124,14 @@ export default function Materials() {
           setUploading(null);
         }
       } else if (input.bytes && (input.category === "image" || input.category === "document")) {
-        await api.addMaterialFile(
+        newId = await api.addMaterialFile(
           { title: input.title, name: input.file_path, category: input.category, description: input.description, patient_id: input.patient_id },
           input.bytes,
         );
       } else {
-        await api.createMaterial(input);
+        newId = await api.createMaterial(input);
       }
+      if (input.topic.trim()) await api.setMaterialTopic(newId, input.topic);
       setDraft(null);
       notifyDataChanged();
     } catch (err) {
@@ -163,10 +167,10 @@ export default function Materials() {
         onChange={(e) => void onFile(e)}
       />
       <PageHeader title="Materyaller" subtitle="Seanslarda kullandığınız dosyalar. Dosyalar yerinde kalır; burada yalnızca kayıtları tutulur.">
-        <Button variant="subtle" onClick={() => { setMode("link"); setDraft({ title: "", category: "video", file_path: "", description: "", patient_id: owner }); }}>
+        <Button variant="subtle" onClick={() => { setMode("link"); setDraft({ title: "", category: "video", file_path: "", description: "", patient_id: owner, topic: "" }); }}>
           <Link2 size={16} /> Bağlantı Ekle
         </Button>
-        <Button variant="subtle" onClick={() => { setMode("quote"); setDraft({ title: "", category: "quote", file_path: "", description: "", patient_id: owner }); }}>
+        <Button variant="subtle" onClick={() => { setMode("quote"); setDraft({ title: "", category: "quote", file_path: "", description: "", patient_id: owner, topic: "" }); }}>
           <Quote size={16} /> Alıntı Yaz
         </Button>
         <Button onClick={pick}><FilePlus2 size={16} /> Materyal Ekle</Button>
@@ -189,8 +193,11 @@ export default function Materials() {
       {shown.length === 0 ? (
         <Empty text={filter === "all" ? "Henüz materyal eklenmedi." : "Bu görünümde materyal yok."} />
       ) : (
+        <TopicSections
+          items={shown}
+          renderItems={(its) => (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-3">
-          {shown.map((m) => (
+          {its.map((m) => (
             <div key={m.id} className="flex flex-col rounded-xl border border-line bg-panel p-4">
               <div className="flex items-start gap-3">
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
@@ -210,6 +217,9 @@ export default function Materials() {
                 {m.file_path && !isWebLink(m.file_path) && m.available && !(isAndroid && m.category === "video") && (
                   <Button variant="ghost" className="px-2 py-1.5 text-xs" onClick={() => openFile(m)}><ExternalLink size={14} /> Aç</Button>
                 )}
+                <Button variant="ghost" className="px-2 py-1.5 text-xs" onClick={() => setMoving({ m, topic: m.topic ?? "" })} title="Bir konu başlığı altına taşı">
+                  <FolderInput size={14} /> Konu
+                </Button>
                 <Button variant="ghost" className="px-2 py-1.5 text-xs hover:text-danger" onClick={async () => { await api.deleteMaterial(m.id); notifyDataChanged(); }}>
                   <Trash2 size={14} /> Kaldır
                 </Button>
@@ -217,14 +227,47 @@ export default function Materials() {
             </div>
           ))}
         </div>
+          )}
+        />
       )}
 
+      <datalist id="materyal-konulari">{topicsOf(list).map((t) => <option key={t} value={t} />)}</datalist>
+      {moving && (
+        <Modal title="Konu başlığına taşı" onClose={() => setMoving(null)} width="max-w-sm">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api.setMaterialTopic(moving.m.id, moving.topic);
+                setMoving(null);
+                notifyDataChanged();
+              } catch (err) {
+                setError(errorText(err));
+                setMoving(null);
+              }
+            }}
+            className="space-y-4"
+          >
+            <p className="truncate text-sm text-muted">{moving.m.title}</p>
+            <Field label="Konu başlığı" hint="Boş bırakırsanız başlıksız olur.">
+              <input className={inputCls} list="materyal-konulari" value={moving.topic} onChange={(e) => setMoving({ ...moving, topic: e.target.value })} placeholder="Örn. Kaygı" maxLength={60} autoFocus />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => setMoving(null)}>Vazgeç</Button>
+              <Button type="submit">Kaydet</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
       {viewing && <MaterialViewer material={viewing} onClose={() => setViewing(null)} />}
       {draft && (
         <Modal title={mode === "link" ? "Bağlantı Ekle" : mode === "quote" ? "Alıntı Yaz" : "Materyal Ekle"} onClose={() => setDraft(null)}>
           <form onSubmit={save} className="space-y-4">
             <Field label="Başlık">
               <input className={inputCls} value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} required autoFocus />
+            </Field>
+            <Field label="Konu başlığı" hint="İsteğe bağlı. Aynı başlığı yazdığınız materyaller kütüphanede tek başlık altında toplanır.">
+              <input className={inputCls} list="materyal-konulari" value={draft.topic} onChange={(e) => setDraft({ ...draft, topic: e.target.value })} placeholder="Örn. Kaygı" maxLength={60} />
             </Field>
             <Field label="Kimin için?" hint="Danışana özel materyal yalnızca o danışanın profilinde görünür.">
               <select className={inputCls} value={draft.patient_id} onChange={(e) => setDraft({ ...draft, patient_id: e.target.value })}>

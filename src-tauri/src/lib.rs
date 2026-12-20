@@ -124,6 +124,8 @@ pub fn run() {
             commands::create_material,
             commands::add_material_file,
             commands::add_material_file_b64,
+            commands::set_material_topic,
+            commands::set_test_topic,
             commands::begin_video_material,
             commands::append_video_part,
             commands::finish_video_material,

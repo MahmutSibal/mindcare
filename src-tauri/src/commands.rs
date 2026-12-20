@@ -1108,6 +1108,8 @@ pub struct Material {
     patient_id: Option<String>,
     /// Dosya bu cihazda açılabilir mi (içerik veritabanında, bağlantı/alıntı ya da yol hâlâ geçerli).
     available: bool,
+    /// Konu başlığı; boşsa başlıksız.
+    topic: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1123,7 +1125,7 @@ pub struct MaterialInput {
 pub fn list_materials(state: State<AppState>) -> AppResult<Vec<Material>> {
     with_conn(&state, |c| {
         let mut st = c.prepare(
-            "SELECT id, title, category, file_path, description, created_at, patient_id, (data IS NOT NULL)
+            "SELECT id, title, category, file_path, description, created_at, patient_id, (data IS NOT NULL), topic
              FROM materials ORDER BY created_at DESC",
         )?;
         let rows = st
@@ -1136,6 +1138,7 @@ pub fn list_materials(state: State<AppState>) -> AppResult<Vec<Material>> {
                     description: r.get(4)?,
                     created_at: r.get(5)?,
                     patient_id: r.get(6)?,
+                    topic: r.get(8)?,
                     available: {
                         let path: String = r.get(3)?;
                         let has_data: bool = r.get(7)?;
@@ -1396,6 +1399,37 @@ pub fn open_material(app: tauri::AppHandle, state: State<AppState>, id: String) 
     app.opener().open_path(path, None::<&str>).map_err(|e| AppError::Invalid(e.to_string()))
 }
 
+/// Konu başlığını temizler: kırpılır, boşsa başlıksız, çok uzunsa kısaltılır.
+pub(crate) fn clean_topic(topic: &Option<String>) -> Option<String> {
+    topic.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(60).collect())
+}
+
+/// Materyali bir konu başlığına taşır (`None`/boş: başlıksız).
+#[tauri::command]
+pub fn set_material_topic(state: State<AppState>, id: String, topic: Option<String>) -> AppResult<()> {
+    let t = clean_topic(&topic);
+    with_conn(&state, |c| {
+        let n = c.execute("UPDATE materials SET topic = ?2 WHERE id = ?1", params![id, t])?;
+        if n == 0 {
+            return Err(AppError::Invalid("Materyal bulunamadı.".into()));
+        }
+        Ok(())
+    })
+}
+
+/// Testi bir konu başlığına taşır (`None`/boş: başlıksız).
+#[tauri::command]
+pub fn set_test_topic(state: State<AppState>, id: String, topic: Option<String>) -> AppResult<()> {
+    let t = clean_topic(&topic);
+    with_conn(&state, |c| {
+        let n = c.execute("UPDATE tests SET topic = ?2 WHERE id = ?1", params![id, t])?;
+        if n == 0 {
+            return Err(AppError::Invalid("Test bulunamadı.".into()));
+        }
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub fn delete_material(state: State<AppState>, id: String) -> AppResult<()> {
     let dir = video_dir(&state).ok();
@@ -1517,6 +1551,8 @@ pub struct Test {
     updated_at: Option<String>,
     /// Boşsa genel kütüphane; doluysa yalnızca bu danışana özel.
     patient_id: Option<String>,
+    /// Konu başlığı; boşsa başlıksız.
+    topic: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1531,7 +1567,7 @@ pub struct TestInput {
 pub fn list_tests(state: State<AppState>) -> AppResult<Vec<Test>> {
     with_conn(&state, |c| {
         let mut st = c.prepare(
-            "SELECT id, title, instructions, definition_json, created_at, updated_at, patient_id
+            "SELECT id, title, instructions, definition_json, created_at, updated_at, patient_id, topic
              FROM tests ORDER BY title COLLATE NOCASE",
         )?;
         let rows = st
@@ -1544,6 +1580,7 @@ pub fn list_tests(state: State<AppState>) -> AppResult<Vec<Test>> {
                     created_at: r.get(4)?,
                     updated_at: r.get(5)?,
                     patient_id: r.get(6)?,
+                    topic: r.get(7)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2061,5 +2098,14 @@ mod tests {
         assert!(append_part(&f, 7, b"hijkl", 10).is_err());
         assert_eq!(std::fs::read(&f).unwrap(), b"abcdefg");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn topic_names_are_trimmed_and_empty_means_none() {
+        use crate::commands::clean_topic;
+        assert_eq!(clean_topic(&Some("  Kaygı  ".into())).as_deref(), Some("Kaygı"));
+        assert_eq!(clean_topic(&Some("   ".into())), None);
+        assert_eq!(clean_topic(&None), None);
+        assert_eq!(clean_topic(&Some("a".repeat(100))).unwrap().chars().count(), 60);
     }
 }

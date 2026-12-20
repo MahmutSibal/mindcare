@@ -237,6 +237,8 @@ export interface Material {
   patient_id: string | null;
   /** Dosya bu cihazda açılabilir mi (başka cihazdan eşitlenen video gibi kayıtlarda yoktur). */
   available: boolean;
+  /** Konu başlığı; boşsa başlıksız. */
+  topic: string | null;
 }
 
 export interface Test {
@@ -248,6 +250,8 @@ export interface Test {
   updated_at: string | null;
   /** Boşsa genel kütüphane; doluysa yalnızca bu danışana özel. */
   patient_id: string | null;
+  /** Konu başlığı; boşsa başlıksız. */
+  topic: string | null;
 }
 
 export interface TestResult {
@@ -397,6 +401,9 @@ export const api = {
           },
         }),
   deleteMaterial: (id: string) => invoke<void>("delete_material", { id }),
+  /** Materyali bir konu başlığına taşır; boş başlık = başlıksız. */
+  setMaterialTopic: (id: string, topic: string) => invoke<void>("set_material_topic", { id, topic: topic.trim() || null }),
+  setTestTopic: (id: string, topic: string) => invoke<void>("set_test_topic", { id, topic: topic.trim() || null }),
   /** Kütüphanedeki materyal dosyasının ham içeriği. */
   readMaterial: (id: string) => (IS_ANDROID ? readChunked("read_material_chunk", id) : invoke<unknown>("read_material", { id }).then(asBuffer)),
   openMaterial: (id: string) => invoke<void>("open_material", { id }),

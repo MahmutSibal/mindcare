@@ -302,6 +302,11 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE materials ADD COLUMN data BLOB;
     "#,
+    // 15 — Konu başlıkları: materyal ve testler isteğe bağlı bir başlık altında toplanır (boşsa "Başlıksız").
+    r#"
+    ALTER TABLE materials ADD COLUMN topic TEXT;
+    ALTER TABLE tests ADD COLUMN topic TEXT;
+    "#,
 ];
 
 fn apply_key(conn: &Connection, key: &Zeroizing<String>) -> AppResult<()> {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { resolvePatientAppUrl } from "../../lib/config";
 import {
-  buildIceServers, Call, type CallState, type CallStats, type ChannelMessage, createInvite, getLocalMedia, type Invite,
+  buildIceServers, commitInput, Call, type CallState, type CallStats, type ChannelMessage, createInvite, getLocalMedia, type Invite,
   openInputTrack, type QualityPreset,
 } from "../../lib/rtc";
 
@@ -38,19 +38,20 @@ export function useCall() {
     };
   }, []);
 
-  const ensureLocal = useCallback(async () => {
+  const ensureLocal = useCallback(async (audioOnly = false) => {
     if (localRef.current) return localRef.current;
-    const s = await getLocalMedia();
+    const s = await getLocalMedia(audioOnly);
+    localRef.current = s;
     setLocal(s);
     setMicOn(s.getAudioTracks().some((t) => t.enabled));
     setCamOn(s.getVideoTracks().some((t) => t.enabled));
     return s;
   }, []);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (audioOnly = false) => {
     setError(null);
     try {
-      const media = await ensureLocal();
+      const media = await ensureLocal(audioOnly);
       const settings = await api.getSettings();
       const ttl = Number(settings.invite_ttl_minutes ?? 30) || 30;
       const inv = await createInvite(resolvePatientAppUrl(settings.patient_app_url), ttl, settings.intro_video_url);
@@ -65,25 +66,35 @@ export function useCall() {
       try {
         const cf = await api.generateTurnServers();
         if (cf?.length) ice = cf;
+        if (!ice.some(server => [server.urls].flat().some(url => /^turns?:/i.test(url)))) {
+          setTurnWarning("Aktarıcı sunucu ayarlanmamış. Bazı mobil ağlarda bağlantı kurulamayabilir.");
+        }
       } catch (e) {
-        setTurnWarning(
+        setTurnWarning(ice.length > 1 ? "Yedek TURN sunucusu kullanılacak." :
           `TURN sunucusu alınamadı (${e instanceof Error ? e.message : String(e)}). Görüşme yalnızca doğrudan bağlantıyla denenecek; bazı ağlarda bağlanamayabilir.`,
         );
       }
       const call = new Call("host", inv.room, media, {
         onState: setState,
+        onMediaError: setError,
         onRemoteStream: setRemote,
         onStats: setStats,
         onMessage: (m) => listeners.current.forEach((fn) => fn(m)),
       }, ice);
       callRef.current = call;
       void call.setQuality(qualityRef.current);
-      setInvite(inv);
       await call.start();
+      if (callRef.current === call) setInvite(inv);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      setState("failed");
+      const failed = callRef.current;
       callRef.current = null;
+      await failed?.hangup().catch(() => {});
+      setInvite(null);
+      localRef.current?.getTracks().forEach(t => t.stop());
+      localRef.current = null;
+      setLocal(null);
+      setState("failed");
     }
   }, [ensureLocal]);
 
@@ -101,6 +112,22 @@ export function useCall() {
   const [videoPaused, setVideoPaused] = useState(false);
   const videoRef = useRef<VideoShare | null>(null);
   videoRef.current = videoShare;
+
+  // Danışan videoyu duraklat/oynat isterse terapistteki oynatıcı da uyar; durum geri bildirilir (onplay/onpause).
+  useEffect(
+    () =>
+      onMessage((m) => {
+        if (m.type !== "video_control") return;
+        const v = videoRef.current;
+        if (!v) return;
+        if (m.action === "pause") v.el.pause();
+        else if (m.action === "play") void v.el.play().catch(() => {
+          setError("Video devam ettirilemedi. Oynat düğmesine tekrar basın.");
+          callRef.current?.sendMessage({ type: "video_state", paused: v.el.paused });
+        });
+      }),
+    [onMessage],
+  );
 
   const stopVideo = useCallback(() => {
     const v = videoRef.current;
@@ -141,8 +168,15 @@ export function useCall() {
     }
     const vtrack = (el as HTMLVideoElement & { captureStream(): MediaStream }).captureStream().getVideoTracks()[0];
     if (!vtrack) throw fail("Videodan görüntü alınamadı.");
-    el.onplay = () => setVideoPaused(false);
-    el.onpause = () => setVideoPaused(true);
+    el.onplay = () => {
+      setVideoPaused(false);
+      callRef.current?.sendMessage({ type: "video_state", paused: false });
+    };
+    el.onpause = () => {
+      setVideoPaused(true);
+      callRef.current?.sendMessage({ type: "video_state", paused: true });
+    };
+    callRef.current?.sendMessage({ type: "video_state", paused: false });
     callRef.current?.replaceTrack("video", vtrack);
     callRef.current?.replaceTrack("audio", mixed.stream.getAudioTracks()[0] ?? null);
     callRef.current?.setVideoProfile("camera");
@@ -181,6 +215,7 @@ export function useCall() {
     screen?.getTracks().forEach((t) => t.stop());
     setScreen(null);
     localRef.current?.getTracks().forEach((t) => t.stop());
+    localRef.current = null;
     setLocal(null);
     setRemote(null);
     setInvite(null);
@@ -195,18 +230,20 @@ export function useCall() {
     const stream = localRef.current ?? (await ensureLocal());
     const track = await openInputTrack(kind, deviceId);
     track.enabled = kind === "audio" ? micOn : camOn;
-    const old = (kind === "audio" ? stream.getAudioTracks() : stream.getVideoTracks())[0];
-    if (old) {
-      old.stop();
-      stream.removeTrack(old);
-    }
-    stream.addTrack(track);
-    // Ekran ya da video paylaşılırken kamera izi gönderilmez; paylaşım bitince yeni kamera devreye girer.
-    if (!(kind === "video" && (screen || videoRef.current))) callRef.current?.replaceTrack(kind, track);
+    if (kind === "audio" && videoRef.current) stopVideo();
+    const sharing = kind === "video" && (screen || videoRef.current);
+    await commitInput(stream, track, sharing ? null : callRef.current);
     setInputVersion((v) => v + 1);
   };
 
   const toggleMic = () => {
+    if (localRef.current && !localRef.current.getAudioTracks().some(t => t.readyState === "live")) {
+      void switchInput("audio", "").then(() => {
+        localRef.current?.getAudioTracks().forEach(t => (t.enabled = true));
+        setMicOn(true);
+      }).catch(() => setError("Mikrofon açılamadı. İzni kontrol edin."));
+      return;
+    }
     const next = !micOn;
     localRef.current?.getAudioTracks().forEach((t) => (t.enabled = next));
     setMicOn(next);
@@ -219,6 +256,17 @@ export function useCall() {
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
+      return;
+    }
+    if (!localRef.current.getVideoTracks().some(t => t.readyState === "live")) {
+      try {
+        await switchInput("video", "");
+      } catch {
+        setError("Kamera açılamadı. İzni kontrol edin.");
+        return;
+      }
+      localRef.current.getVideoTracks().forEach(t => (t.enabled = true));
+      setCamOn(true);
       return;
     }
     const next = !camOn;
@@ -261,11 +309,19 @@ export function useCall() {
   const contentShared = !!screen || !!videoShare;
   useEffect(() => {
     if (state !== "connected") return;
-    const send = () => callRef.current?.sendMessage({ type: "content_share", active: contentShared }) ?? false;
+    const send = () => {
+      const call = callRef.current;
+      const paused = videoShare ? videoShare.el.paused : null;
+      if (!call?.sendMessage({ type: "content_share", active: contentShared, videoPaused: paused })) return false;
+      return paused === null || call.sendMessage({ type: "video_state", paused });
+    };
     if (send()) return;
-    const t = setTimeout(send, 1500);
-    return () => clearTimeout(t);
-  }, [contentShared, state]);
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (send() || ++tries >= 12) clearInterval(timer);
+    }, 750);
+    return () => clearInterval(timer);
+  }, [contentShared, state, videoShare, videoPaused]);
 
   // Bileşen kaldırılırsa (uygulama kapanırken) bağlantıyı ve cihazları kapat.
   useEffect(() => () => {

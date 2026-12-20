@@ -6,10 +6,12 @@ import { t } from "./i18n";
 import BoardCanvas from "../src/components/BoardCanvas";
 import type { BoardApi } from "../src/lib/useBoard";
 
-export default function BoardOverlay({ boardApi, video, selfVideo, onMinimize, backdropUrl }: {
+export default function BoardOverlay({ boardApi, video, selfVideo, onMinimize, backdropUrl, pdfError, onRetry }: {
   boardApi: BoardApi;
   /** Arka plan görseli (terapistin gösterdiği materyal). */
   backdropUrl: string | null;
+  pdfError?: boolean;
+  onRetry?: () => void;
   /** Terapistin küçük görüntüsü (tuvalin üstünde). */
   video: React.ReactNode;
   /** Danışanın kendi küçük görüntüsü (tuval açıkken de kendini görsün). */
@@ -37,7 +39,14 @@ export default function BoardOverlay({ boardApi, video, selfVideo, onMinimize, b
         </button>
       </div>
       <div className="min-h-0 flex-1">
-        <BoardCanvas board={boardApi.board} rev={boardApi.rev} sessionId={session.id} send={boardApi.send} onChange={boardApi.bump} backdropUrl={backdropUrl} aspect={session.aspect} />
+        {session.pdf && !backdropUrl ? (
+          <div role="status" className="flex h-full flex-col items-center justify-center gap-4 rounded-xl bg-card p-5 text-center text-sm text-ink">
+            {pdfError ? <>
+              <p>PDF açılamadı. Tekrar deneyin. Sorun sürerse terapistinizden dosyayı yeniden paylaşmasını isteyin.</p>
+              <button className="rounded-lg bg-accent-strong px-4 py-3 text-white" onClick={onRetry}>Tekrar dene</button>
+            </> : <p>PDF yükleniyor…</p>}
+          </div>
+        ) : <BoardCanvas key={session.id} board={boardApi.board} rev={boardApi.rev} sessionId={session.id} send={boardApi.send} onChange={boardApi.bump} backdropUrl={backdropUrl} aspect={session.aspect} />}
       </div>
     </div>
   );

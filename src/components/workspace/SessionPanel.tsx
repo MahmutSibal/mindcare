@@ -13,6 +13,7 @@ import { CATEGORY_LABEL, CategoryIcon } from "../category";
 import type { CallApi } from "./useCall";
 import AssistantChat from "../AssistantChat";
 import MirrorPlayer from "./MirrorPlayer";
+import TopicSections from "../TopicSections";
 import { parseYouTube } from "../../lib/share";
 
 export default function SessionPanel({ call, patient, shared, onClearShared, materials, onOpenBoard, onOpenSettings }: {
@@ -552,8 +553,11 @@ export function TestPicker({ onClose, onSend, patientId }: { onClose: () => void
       {tests === null ? null : tests.length === 0 ? (
         <Empty text={patientId ? "Bu danışana özel test yok. Testler sayfasından bu danışan için oluşturabilir ya da genel kütüphaneyi açabilirsiniz." : "Henüz test yok. Sol menüdeki Testler sayfasından oluşturabilirsiniz."} />
       ) : (
+        <TopicSections
+          items={tests}
+          renderItems={(its) => (
         <ul className="space-y-2">
-          {tests.map((t) => {
+          {its.map((t) => {
             const def = parseDefinition(t.definition_json);
             return (
               <li key={t.id} className="flex items-center gap-3 rounded-lg bg-card p-3">
@@ -566,6 +570,8 @@ export function TestPicker({ onClose, onSend, patientId }: { onClose: () => void
             );
           })}
         </ul>
+          )}
+        />
       )}
     </Modal>
   );
