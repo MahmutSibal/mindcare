@@ -14,6 +14,7 @@ export function useGroupCall() {
   const [local, setLocal] = useState<MediaStream | null>(null);
   const [screen, setScreen] = useState<MediaStream | null>(null);
   const [invites, setInvites] = useState<GroupInvite[]>([]);
+  const [turnWarning, setTurnWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
@@ -31,6 +32,7 @@ export function useGroupCall() {
 
   const start = useCallback(async (members: { id: string; name: string }[]) => {
     setError(null);
+    setTurnWarning(null);
     if (members.length === 0) return setError("Grupta danışan yok. Önce üye ekleyin.");
     if (members.length > MAX_GROUP_GUESTS) return setError(`Bir grup görüşmesine en fazla ${MAX_GROUP_GUESTS} danışan katılabilir.`);
     try {
@@ -46,7 +48,10 @@ export function useGroupCall() {
         const cf = await api.generateTurnServers();
         if (cf?.length) ice = cf;
       } catch {
-        /* TURN yoksa yalnızca doğrudan bağlantı denenir */
+        // Elle yapılandırılan sunucular varsa kullanılmaya devam eder.
+      }
+      if (!ice.some(server => [server.urls].flat().some(url => /^turns?:/i.test(url)))) {
+        setTurnWarning("Aktarıcı sunucu kullanılamıyor. Bazı mobil ağlarda grup görüşmesine katılım başarısız olabilir.");
       }
       const room = await createGroupRoom(Math.max(members.length, 1));
       const made = await Promise.all(members.map((m) => addGroupInvite(url, room, ttl, m, settings.intro_video_url)));
@@ -128,7 +133,7 @@ export function useGroupCall() {
 
   const inCall = state !== "idle" && state !== "ended" && state !== "failed";
   return {
-    state, peers, local, screen, invites, error, micOn, camOn, inCall,
+    state, peers, local, screen, invites, error, turnWarning, micOn, camOn, inCall,
     start, hangup, toggleMic, toggleCam, shareScreen, onMessage,
     sendMessage: (m: ChannelMessage, to?: string) => callRef.current?.sendMessage(m, to) ?? false,
     sendBuffered: (m: ChannelMessage, to?: string) => callRef.current?.sendBuffered(m, to) ?? Promise.resolve(false),

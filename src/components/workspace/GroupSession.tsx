@@ -547,6 +547,7 @@ export function GroupSessionView({ group, call, onClose, onNavigate, visible = t
               <Button variant="ghost" className="mt-1 w-full text-xs" onClick={onClose}>Gruplara dön</Button>
             </>
           )}
+          {call.inCall && call.turnWarning && <p role="alert" className="mt-3 rounded-lg bg-warn/10 px-3 py-2 text-sm text-warn">{call.turnWarning}</p>}
           {call.error && <p className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{call.error}</p>}
           {error && <p className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{error}</p>}
         </Card>

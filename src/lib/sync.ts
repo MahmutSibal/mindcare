@@ -165,21 +165,26 @@ export async function syncJoin(code: string): Promise<void> {
 
 /** Eşitlemeyi kapatır. `wipe` doğruysa sunucudaki şifreli kopya da silinir (başarısız olursa kapatılmaz). */
 export async function syncDisable(wipe: boolean): Promise<void> {
-  if (wipe) {
-    const creds = await invoke<Credentials | null>("sync_credentials");
-    if (creds) {
+  if (state.busy) throw new Error("Eşitleme sürüyor. Tamamlandığında tekrar deneyin.");
+  setState({ busy: true });
+  try {
+    if (wipe) {
+      const creds = await invoke<Credentials | null>("sync_credentials");
+      if (!creds?.vault || !creds.token) {
+        throw new Error("Eşitleme bilgileri bulunamadı. Sunucudaki kopyanın silindiği doğrulanamadı.");
+      }
       try {
         await ensureSignedIn();
         await rpc<void>("sync_wipe", { p_vault: creds.vault, p_token: creds.token });
       } catch (e) {
-        const m = friendly(e);
-        // Kasa zaten yoksa (daha önce silinmiş) devam edilebilir.
-        if (!m.toLowerCase().includes("erişim reddedildi")) throw new Error(`Sunucudaki veri silinemedi: ${m}`);
+        throw new Error("Sunucudaki kopyanın silindiği doğrulanamadı. " + friendly(e));
       }
     }
+    await invoke("sync_disable");
+    setState({ enabled: false, error: null, pending: 0, last: null, skipped: 0, failed: 0 });
+  } finally {
+    setState({ busy: false });
   }
-  await invoke("sync_disable");
-  setState({ enabled: false, error: null, pending: 0, last: null });
 }
 
 /** Eşitleme açıksa arka planda çalışır: açılışta, dakikada bir, pencereye dönünce ve veri değişince. */

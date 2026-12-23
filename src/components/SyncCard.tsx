@@ -130,6 +130,7 @@ export default function SyncCard() {
 
       {confirmOff && (
         <Modal title="Eşitlemeyi kapat" onClose={() => setConfirmOff(false)}>
+          {msg && !msg.ok && <p role="alert" className="mb-3 text-sm text-danger">{msg.text}</p>}
           <p className="mb-3 text-sm text-muted">
             Sunucudaki şifreli kopya silinir ve bu cihaz diğerleriyle eşitlenmeyi bırakır. <b>Bu cihazdaki veriler silinmez</b>; diğer
             cihazlardakiler de kendi cihazlarında kalır. Daha sonra yeniden açabilirsiniz.
